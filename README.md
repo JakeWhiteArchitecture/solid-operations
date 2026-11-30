@@ -1,8 +1,8 @@
 # Solid Operations
 
-Cutting elements with other elements in [Lapin](https://github.com/Ciuntuc-BIM-Studio/lapin-pro), the way
-Archicad's Solid Element Operations do. A small Python library for scripts; [Concept Roof](https://github.com/JakeWhiteArchitecture/concept-roof)
-uses it to crop walls to a roof.
+Cutting elements with other elements in [Lapin](https://github.com/Ciuntuc-BIM-Studio/lapin-pro): subtract, union,
+intersect, and subtract everything above or below an element. A palette for Lapin's My tools, and a small Python
+library for scripts; [Concept Roof](https://github.com/JakeWhiteArchitecture/concept-roof) uses it to crop walls to a roof.
 
 ## Why it exists
 
@@ -12,14 +12,34 @@ way that returns nothing, so a script-built roof cuts no wall. What Lapin does t
 an invisible solid shaped by a profile, which cuts the elements it is given and is never drawn. This library makes
 those for you, from a profile your script works out.
 
-| Archicad operation | Here |
-|---|---|
-| Subtraction | `subtract(target, operators)`: Lapin's own, between elements Lapin made |
-| Intersection | `intersect(target, operators)` |
-| Addition | `add(target, operators)` |
-| Subtraction with upward extrusion | `cut(targets, upward(underside, top), …)`: a cutter of everything above a line |
-| Subtraction with downward extrusion | `cut(targets, downward(topside, bottom), …)`: a cutter of everything below a line |
-| Any shape you can draw in a section | `cut(targets, profile, …)` |
+| Operation | What it does | Works with |
+|---|---|---|
+| **Subtract** | the targets less the operators, live | elements Lapin made (Lapin's own boolean) |
+| **Subtract all above** | everything above the operators' lowest surface, over their plan | any element, script-built too: walls up to a roof |
+| **Subtract all below** | everything below the operators' highest surface, over their plan | any element |
+| **Intersect** | only where they meet | elements Lapin made |
+| **Union** | one target and the operators as one | elements Lapin made |
+| **A cutter of your own** | any shape you can draw in a section | scripts (`cut()`) |
+
+## The palette
+
+`solid_operations_palette.py` puts all of this in a small floating panel of Lapin's own, opened from **My tools**:
+pick what to cut and what to cut it with (each with **Use selection**), choose the operation, press **Cut**. It stays
+open while you select in the model.
+
+![The Solid operations palette in Lapin](docs/palette.png)
+
+- **Cut** does the operation as one undo step.
+- **Update** works out every Subtract all above and below again from its elements as they are now: press it after
+  moving a roof or changing its pitch.
+- **Make whole** removes every cut the elements selected in the model take part in.
+- **Hip step** is how finely a surface that falls two ways (a hip roof) is followed; a surface that falls one way is
+  followed exactly.
+
+To install it: in Lapin, **Preferences → Developer extras**, open the Script panel, add the file to **Mine** and press
+**Run** once. Its button then stays in My tools, under Scripts.
+
+![Subtract all above: walls cut to a roof and its wall plates, the roof hidden](docs/subtract-all-above.png)
 
 ## Using it
 
@@ -44,22 +64,37 @@ so.remove_cutters("my-script")   # gone, and the wall is whole again
 - **Undo.** Each call is a step of its own; wrap a group in `with lapinbim.step("…"):` to make it one. A run in Lapin's
   Script panel is already one step.
 
+## How Subtract all above works
+
+It reads the operators' surfaces back from Lapin (an OBJ export of just those elements), finds their lowest surface
+along strips that run the way the faces fall, and cuts the targets with one cutter per strip. A strip breaks wherever
+a corner of the operators lies across it, so a roof that falls one way, with wall plates under part of it, is cut
+exactly: for a gable roof and two plates that is five cutters. Where a surface also falls across the strips (a hip),
+each strip is split into pieces a **Hip step** wide and the cut steps by that much. Neighbouring strips overlap by
+half a millimetre: a strip ending exactly on a target's edge left a hairline flaw that made Lapin's next cut of that
+target fail.
+
+The targets must reach up into the operators first (Lapin does not stretch them): raise the walls past the roof,
+then Subtract all above.
+
 ## Things to know
 
 - **Each profile is drawn in a section view** named "Cutter plane (Solid operations)", one per plane, shared by the
-  cutters in it. They show in the project browser under Sections. Deleting one breaks its cutters.
+  cutters in it, on a hidden drafting layer "SOLID OPERATIONS". The views show in the project browser under
+  Sections. Deleting one breaks its cutters.
+- **The profiles show in 3D as thin outlines** while **Drafts in 3D** is on (View settings), even on their hidden
+  layer. Turn Drafts in 3D off to hide them.
 - **Lapin's own booleans rarely cut a wall.** Lapin's cut order lets the wall cut a Studio solid first, so the solid
-  has a hole where the wall is and takes nothing from it. Use a cutter on walls.
+  has a hole where the wall is and takes nothing from it. Use Subtract all above or below, or a cutter, on walls.
 - **Quantities.** A wall cut by a cutter changes its side area, but Lapin's `GrossVolume` for it does not change.
-- **Not yet:** pushing an existing element's own body upward or downward (that needs its mesh read back), and a
-  dialog like Archicad's. Both are possible later.
+- **Not live.** A cutter does not follow its operator by itself: press **Update** (or call `update()`).
 
 ## Install
 
 Inside Lapin, the Script panel uses your own Python (3.11 or newer). Install the library into it:
 
 ```bash
-pip install --user git+https://github.com/JakeWhiteArchitecture/solid-operations@v0.1.0
+pip install --user git+https://github.com/JakeWhiteArchitecture/solid-operations@v0.2.0
 ```
 
 The repository is private, so git needs your GitHub sign-in; a local copy works too (`pip install --user ./solid-operations`).
@@ -76,6 +111,11 @@ Against a running Lapin (it starts a **new project**, so save your work first):
 python tests/lapin_check.py
 ```
 
-Both pass on a development build of Lapin on Linux (lapin-pro commit `4a46f41`, 30 November 2026). The check cuts
-a wall with an upward cutter and a pocket in the same plane and compares the areas lost (3.0 and 3.5 m², exactly as
-drawn), removes them by owner, subtracts one Studio solid from another, and refuses a script-built operator.
+Both pass on a development build of Lapin on Linux (lapin-pro commit `4a46f41`, 30 November 2026): 18 plain tests,
+and a check that cuts a wall with an upward cutter and a pocket in the same plane and compares the areas lost (3.0
+and 3.5 m², exactly as drawn), removes them by owner, subtracts one Studio solid from another, and refuses a
+script-built operator. Subtract all above was also run from the palette's Cut button on a Concept Roof with two wall
+plates over four cavity walls: all four were cut, with no problems reported by Lapin.
+
+**Not yet tried:** the palette on Windows or macOS or in the desktop app (only in a development build in a browser),
+Subtract all below on a real model, and a hip roof as the operator.

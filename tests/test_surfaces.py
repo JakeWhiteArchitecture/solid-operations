@@ -1,0 +1,118 @@
+"""Reading a surface back from triangles, as above() and below() do, checked without Lapin."""
+
+import math
+import pathlib
+import sys
+import types
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+sys.modules.setdefault("lapinbim", types.ModuleType("lapinbim"))
+
+import solid_operations as so  # noqa: E402
+
+
+def prism(section, u0, u1, axis="x"):
+    """A closed solid: a (v, z) section pushed along u, as triangles. axis "x": u is x and v is y; "y": the other way."""
+    def p(u, v, z):
+        return (u, v, z) if axis == "x" else (v, u, z)
+    n = len(section)
+    tris = []
+    near = [p(u0, v, z) for v, z in section]
+    far = [p(u1, v, z) for v, z in section]
+    for i in range(1, n - 1):
+        tris += [(near[0], near[i + 1], near[i]), (far[0], far[i], far[i + 1])]
+    for k in range(n):
+        m = (k + 1) % n
+        tris += [(near[k], near[m], far[m]), (near[k], far[m], far[k])]
+    return tris
+
+
+TAN = math.tan(math.radians(35))
+SPAN = 6.0
+CHEVRON = [(-0.5, -0.5 * TAN), (3.0, 3.0 * TAN), (6.5, -0.5 * TAN), (6.5, -0.5 * TAN + 0.2), (3.0, 3.0 * TAN + 0.2), (-0.5, -0.5 * TAN + 0.2)]
+
+
+class Surfaces(unittest.TestCase):
+    def test_a_box_from_below_and_above(self):
+        box = prism([(0, 1.0), (1, 1.0), (1, 1.2), (0, 1.2)], 0, 2)
+        self.assertEqual(so.surface_along(box, (0, 0.5), (1, 0)), [[(0, 1.0), (2, 1.0)]])
+        self.assertEqual(so.surface_along(box, (0, 0.5), (1, 0), lowest=False), [[(0, 1.2), (2, 1.2)]])
+
+    def test_a_gable_roof_underside_is_its_two_slopes(self):
+        roof = prism(CHEVRON, 0, 8)
+        [run] = so.surface_along(roof, (4, 0), (0, 1))
+        self.assertEqual([p[0] for p in run], [-0.5, 3.0, 6.5])
+        for s, z in run:
+            self.assertAlmostEqual(z, (s if s <= 3 else 6 - s) * TAN, places=5)
+
+    def test_two_elements_together_take_the_lower(self):
+        roof = prism(CHEVRON, 0, 8)
+        plate = prism([(-0.05, -0.1), (0.05, -0.1), (0.05, -0.05), (-0.05, -0.05)], 0.1, 7.9)
+        [run] = so.surface_along(roof + plate, (4, 0), (0, 1))
+        low = round(-0.05 * TAN, 6)
+        start = run.index((-0.05, low))
+        self.assertEqual(run[start:start + 4], [(-0.05, low), (-0.05, -0.1), (0.05, -0.1), (0.05, round(0.05 * TAN, 6))])
+
+    def test_where_a_surface_dips_under_another_the_lower_wins(self):
+        roof = prism(CHEVRON, 0, 8)
+        plate = prism([(-0.05, -0.024), (0.05, -0.024), (0.05, 0.026), (-0.05, 0.026)], 0.1, 7.9)
+        [run] = so.surface_along(roof + plate, (4, 0), (0, 1))
+        cross = -0.024 / TAN                                      # the roof's underside meets the plate's bottom
+        self.assertTrue(any(abs(s - cross) < 1e-5 and abs(z + 0.024) < 1e-6 for s, z in run), run)
+
+    def test_a_gap_splits_the_runs(self):
+        a = prism([(0, 1.0), (1, 1.0), (1, 1.2), (0, 1.2)], 0, 2)
+        b = prism([(0, 1.0), (1, 1.0), (1, 1.2), (0, 1.2)], 3, 4)
+        self.assertEqual(len(so.surface_along(a + b, (0, 0.5), (1, 0))), 2)
+
+    def test_surfaces_that_cross_are_split_where_they_cross(self):
+        rising = [((0, 0, 0), (4, 0, 2), (4, 1, 2)), ((0, 0, 0), (4, 1, 2), (0, 1, 0))]
+        falling = [((0, 0, 2), (4, 0, 0), (4, 1, 0)), ((0, 0, 2), (4, 1, 0), (0, 1, 2))]
+        [run] = so.surface_along(rising + falling, (0, 0.5), (1, 0))
+        self.assertEqual(run, [(0, 0.0), (2, 1.0), (4, 0.0)])
+
+
+class Strips(unittest.TestCase):
+    def test_a_gable_roof_falls_one_way_and_takes_one_strip(self):
+        roof = prism(CHEVRON, 0, 8)
+        g, single = so.main_direction(roof)
+        self.assertTrue(single)
+        self.assertAlmostEqual(abs(g[1]), 1.0)
+        strips = so.strip_profiles(roof, lowest=True)
+        self.assertEqual(len(strips), 1)
+        self.assertAlmostEqual(strips[0]["far"] - strips[0]["near"], 8.0)
+
+    def test_a_roof_turned_on_plan_still_takes_one_strip(self):
+        c, s = math.cos(0.4), math.sin(0.4)
+        roof = [tuple((x * c - y * s, x * s + y * c, z) for x, y, z in t) for t in prism(CHEVRON, 0, 8)]
+        self.assertEqual(len(so.strip_profiles(roof, lowest=True)), 1)
+
+    def test_a_plate_under_part_of_a_roof_gives_three_exact_strips(self):
+        roof = prism(CHEVRON, 0, 8)
+        plate = prism([(-0.05, -0.1), (0.05, -0.1), (0.05, -0.05), (-0.05, -0.05)], 0.1, 7.9)
+        strips = so.strip_profiles(roof + plate, lowest=True)
+        spans = [(round(-x["far"], 6), round(-x["near"], 6)) if x["right"][1] < 0 else (round(x["near"], 6), round(x["far"], 6)) for x in strips]
+        self.assertEqual(sorted(spans), [(0.0, 0.1), (0.1, 7.9), (7.9, 8.0)])
+
+    def test_a_pyramid_falls_four_ways_and_takes_strips(self):
+        apex = (2, 2, 1)
+        base = [(0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0)]
+        pyramid = [(base[k], base[(k + 1) % 4], apex) for k in range(4)] + [(base[0], base[2], base[1]), (base[0], base[3], base[2])]
+        _, single = so.main_direction(pyramid)
+        self.assertFalse(single)
+        strips = so.strip_profiles(pyramid, lowest=False, step=0.5)
+        self.assertGreater(len(strips), 3)
+        self.assertAlmostEqual(sum(x["far"] - x["near"] for x in strips), 4.0)
+
+
+class Obj(unittest.TestCase):
+    def test_lapins_obj_is_turned_back_to_z_up(self):
+        text = "v 1 2 -3\nv 4 5 -6\nv 7 8 -9\nv 1 1 -1\nf 1 2 3 4\n"
+        tris = so.obj_triangles(text)
+        self.assertEqual(len(tris), 2)
+        self.assertEqual(tris[0][0], (1.0, 3.0, 2.0))
+
+
+if __name__ == "__main__":
+    unittest.main()

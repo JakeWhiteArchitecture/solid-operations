@@ -9,7 +9,10 @@ Two kinds of operation:
    rarely do anything: Lapin's cut order lets the wall cut a Studio solid first, so the solid has a hole where the
    wall is and takes nothing from it. Cut walls with a cutter.
 
-2. **Cutters**: an invisible solid, shaped as a profile in a vertical plane pushed out across it, that cuts the
+2. **Everything above or below** picked elements (Archicad's upward and downward extrusion): `above()` and
+   `below()` read the operators' surfaces back from Lapin and cut the targets with cutters shaped from them.
+
+3. **Cutters**: an invisible solid, shaped as a profile in a vertical plane pushed out across it, that cuts the
    elements it is given. The shape comes from your script, so it can be anything you can draw in a section: the
    space above a roof's underside (Archicad's *subtraction with upward extrusion*), the space under a slab
    (*downward extrusion*), a pocket for a wall plate. Rebuild one by removing it and cutting again.
@@ -28,14 +31,17 @@ Lapin draws each profile in a section view of its own plane, named "Cutter plane
 plane share one view. Units are Lapin's: metres.
 """
 
+import io
 import json
 import math
+import zipfile
 
 import lapinbim as lapin
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 PSET = "SolidOperations"
 PLANE_VIEW = "Cutter plane (Solid operations)"
+LAYER = "SOLID OPERATIONS"  # the drafting layer cutter profiles are drawn on, kept hidden so they never show in 3D
 
 
 class SolidOperationsError(Exception):
@@ -83,7 +89,7 @@ def intersect(target: str, operators: list[str]) -> int:
 
 
 def add(target: str, operators: list[str]) -> int:
-    """The target and the operators united, live (Archicad's Addition)."""
+    """The target and the operators united, live (a union)."""
     return _boolean("union", target, operators)
 
 
@@ -194,7 +200,8 @@ def cut(targets: list[str], profile: list[tuple[float, float]], origin: tuple[fl
         raise SolidOperationsError("A cutter's profile must enclose an area.")
     view, start = plane_view(origin, right)
     points = [[round(s - start, 6), round(z, 6)] for s, z in profile]  # the view measures s from its own start
-    draft = plain(lapin.drafting.draw(view_id=view, shape={"type": "polyline", "pts": points, "closed": True}))["ids"][0]
+    lapin.drafting.set_layer(name=LAYER, visible=False)  # made the first time; hidden, so profiles never show in 3D
+    draft = plain(lapin.drafting.draw(view_id=view, layer=LAYER, shape={"type": "polyline", "pts": points, "closed": True}))["ids"][0]
     made = plain(lapin.studio.extrude(profile_id=draft, depth=far - near, offset=near, cut=targets, name=name,
                                       storey_id=storey or lapin.model[targets[0]].storey))
     lapin.element.set_param(id=made["id"], name="Owner", pset=PSET, kind="text", value=owner)
@@ -228,3 +235,254 @@ def remove_cutters(owner: str) -> int:
     if ids:
         lapin.element.delete(ids=ids)
     return len(found)
+
+
+# ---------------------------------------------------------------------------
+# 4. Everything above or below picked elements
+# ---------------------------------------------------------------------------
+
+OWNER = "solid-operations"
+OVERLAP = 0.0005
+
+
+def triangles_of(ids: list[str]) -> list[tuple]:
+    """The elements' surfaces as triangles ((x, y, z), (x, y, z), (x, y, z)) in the model's own coordinates."""
+    reply = lapin.export_mesh(ids=list(ids), format="obj", origin="internal")
+    data = reply["data"]
+    with zipfile.ZipFile(io.BytesIO(bytes(data))) as z:
+        text = z.read(next(n for n in z.namelist() if n.endswith(".obj"))).decode("utf-8")
+    return obj_triangles(text)
+
+
+def obj_triangles(text: str) -> list[tuple]:
+    """Triangles from an OBJ file Lapin wrote (Y up: x, z, -y), turned back to the model's Z up."""
+    points: list[tuple[float, float, float]] = []
+    out = []
+    for line in text.splitlines():
+        if line.startswith("v "):
+            _, a, b, c = line.split()[:4]
+            points.append((float(a), -float(c), float(b)))
+        elif line.startswith("f "):
+            idx = []
+            for word in line.split()[1:]:
+                k = int(word.split("/")[0])
+                idx.append(k - 1 if k > 0 else len(points) + k)
+            for i in range(1, len(idx) - 1):
+                out.append((points[idx[0]], points[idx[i]], points[idx[i + 1]]))
+    return out
+
+
+def _flat(tri) -> tuple | None:
+    """A triangle seen from above, with its plane z = a + b·x + c·y; None when it stands upright."""
+    (x1, y1, z1), (x2, y2, z2), (x3, y3, z3) = tri
+    det = (x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1)
+    if abs(det) < 1e-10:
+        return None
+    b = ((z2 - z1) * (y3 - y1) - (z3 - z1) * (y2 - y1)) / det
+    c = ((x2 - x1) * (z3 - z1) - (x3 - x1) * (z2 - z1)) / det
+    return ((x1, y1), (x2, y2), (x3, y3)), (z1 - b * x1 - c * y1, b, c), det
+
+
+def _inside(corners, det, x, y) -> bool:
+    (x1, y1), (x2, y2), (x3, y3) = corners
+    l2 = ((x - x1) * (y3 - y1) - (x3 - x1) * (y - y1)) / det
+    l3 = ((x2 - x1) * (y - y1) - (x - x1) * (y2 - y1)) / det
+    return l2 >= -1e-9 and l3 >= -1e-9 and l2 + l3 <= 1 + 1e-9
+
+
+def surface_along(tris: list[tuple], origin: tuple[float, float], direction: tuple[float, float], lowest: bool = True) -> list[list[tuple[float, float]]]:
+    """The elements' lowest (or highest) surface under a line on plan, as runs of (s, z): s along the line from origin.
+
+    Exact along the line: it breaks where the line crosses an edge seen from above, and where two surfaces cross.
+    Where nothing lies over the line, one run ends and the next begins.
+    """
+    gx, gy = unit(direction)
+    flats = [f for f in (_flat(t) for t in tris) if f]
+    stops = set()
+    for corners, _, _ in flats:
+        for (ax, ay), (bx, by) in zip(corners, corners[1:] + corners[:1]):
+            ex, ey = bx - ax, by - ay
+            den = gx * ey - gy * ex
+            if abs(den) < 1e-12:
+                continue
+            wx, wy = ax - origin[0], ay - origin[1]
+            s = (wx * ey - wy * ex) / den
+            t = (wx * gy - wy * gx) / den
+            if -1e-9 <= t <= 1 + 1e-9:
+                stops.add(round(s, 9))
+    stops = sorted(stops)
+    runs: list[list[tuple[float, float]]] = []
+    run: list[tuple[float, float]] = []
+
+    def line(plane):  # the plane's z along the line, as z = p + q·s
+        a, b, c = plane
+        return a + b * origin[0] + c * origin[1], b * gx + c * gy
+
+    for s0, s1 in zip(stops, stops[1:]):
+        if s1 - s0 < 1e-7:
+            continue
+        mid = (s0 + s1) / 2
+        x, y = origin[0] + mid * gx, origin[1] + mid * gy
+        lines = [line(plane) for corners, plane, det in flats if _inside(corners, det, x, y)]
+        if not lines:
+            if run:
+                runs.append(run)
+            run = []
+            continue
+        pick = min if lowest else max
+        s, pieces = s0, []
+        while s < s1 - 1e-9:  # the lower (or upper) envelope of the planes over this stretch
+            here = pick(lines, key=lambda l: (l[0] + l[1] * (s + 1e-9), l[1] if lowest else -l[1]))
+            nxt = s1
+            for l in lines:
+                if abs(l[1] - here[1]) < 1e-12:
+                    continue
+                cross = (here[0] - l[0]) / (l[1] - here[1])
+                if s + 1e-9 < cross < nxt and (l[1] < here[1] if lowest else l[1] > here[1]):
+                    nxt = cross
+            pieces.append((s, nxt, here))
+            s = nxt
+        for a, b, (p0, q) in pieces:
+            for point in ((a, p0 + q * a), (b, p0 + q * b)):
+                point = (round(point[0], 6), round(point[1], 6))
+                if not run or run[-1] != point:
+                    run.append(point)
+    if run:
+        runs.append(run)
+    return [_straightened(r) for r in runs]
+
+
+def _straightened(run: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """A run without the points that lie on a straight line between their neighbours."""
+    out = [run[0]]
+    for k in range(1, len(run) - 1):
+        (ax, ay), (bx, by), (cx, cy) = out[-1], run[k], run[k + 1]
+        if bx - ax < 1e-9 or cx - bx < 1e-9 or abs((by - ay) / (bx - ax) - (cy - by) / (cx - bx)) > 1e-5:
+            out.append(run[k])
+    out.append(run[-1])
+    return out
+
+
+def main_direction(tris: list[tuple]) -> tuple[tuple[float, float], bool]:
+    """Which way the sloping faces fall on plan (their area-weighted main direction), and whether they all fall that way."""
+    sxx = sxy = syy = 0.0
+    slopes = []
+    for f in (_flat(t) for t in tris):
+        if not f:
+            continue
+        _, (_, b, c), det = f
+        size = math.hypot(b, c)
+        if size < 1e-6:
+            continue
+        w = abs(det)
+        ux, uy = b / size, c / size
+        sxx, sxy, syy = sxx + w * ux * ux, sxy + w * ux * uy, syy + w * uy * uy
+        slopes.append((ux, uy))
+    if not slopes:
+        return (1.0, 0.0), True
+    angle = 0.5 * math.atan2(2 * sxy, sxx - syy)
+    g = (math.cos(angle), math.sin(angle))
+    single = all(abs(ux * g[1] - uy * g[0]) < 0.009 for ux, uy in slopes)  # within half a degree
+    return g, single
+
+
+def strip_profiles(tris: list[tuple], lowest: bool, step: float = 0.1) -> list[dict]:
+    """The cutter planes for everything above (lowest=True) or below the elements: [{origin, right, near, far, runs}].
+
+    Strips run along the faces' main direction and break where a corner of the elements lies across them, so a
+    surface that falls one way is cut exactly. Where it also falls across them (a hip), each strip is split into
+    pieces `step` wide and the cut steps by that much. Neighbouring strips that come out the same are one.
+    """
+    g, single = main_direction(tris)
+    n = extrusion_direction(g)
+    ts = sorted({round(p[0] * n[0] + p[1] * n[1], 7) for t in tris for p in t})
+    if len(ts) < 2:
+        return []
+    out: list[dict] = []
+    for a, b in zip(ts, ts[1:]):
+        pieces = 1 if single else max(1, math.ceil((b - a) / max(step, 0.005)))
+        for k in range(pieces):
+            near, far = a + (b - a) * k / pieces, a + (b - a) * (k + 1) / pieces
+            middle = (near + far) / 2
+            runs = surface_along(tris, (middle * n[0], middle * n[1]), g, lowest)
+            if out and abs(out[-1]["far"] - near) < 1e-9 and _same(out[-1]["runs"], runs):
+                out[-1]["far"] = far
+            else:
+                out.append({"origin": (0.0, 0.0), "right": g, "near": near, "far": far, "runs": runs})
+    return [o for o in out if o["runs"]]
+
+
+def _same(a, b) -> bool:
+    return len(a) == len(b) and all(len(x) == len(y) and all(abs(p[0] - q[0]) < 1e-6 and abs(p[1] - q[1]) < 1e-6 for p, q in zip(x, y))
+                                    for x, y in zip(a, b))
+
+
+def _bbox(ids: list[str]) -> tuple[float, float]:
+    boxes = [plain(lapin.measure(f"element.{i}.bbox")) for i in ids]
+    return min(b[0][2] for b in boxes), max(b[1][2] for b in boxes)
+
+
+def _extrude(how: str, targets: list[str], operators: list[str], step: float) -> int:
+    targets = [t for t in dict.fromkeys(targets) if t not in operators]
+    operators = list(dict.fromkeys(operators))
+    if not targets or not operators:
+        raise SolidOperationsError("Give the elements to cut and at least one element that cuts them.")
+    tris = triangles_of(operators)
+    if not tris:
+        raise SolidOperationsError("Lapin gave no surfaces for the operators.")
+    low, high = _bbox(targets + operators)
+    owner = "|".join([OWNER, how, ",".join(operators), ",".join(targets)])
+    made = 0
+    for strip in strip_profiles(tris, lowest=how == "above", step=step):
+        for run in strip["runs"]:
+            if run[-1][0] - run[0][0] < 1e-4:
+                continue
+            profile = upward(run, high + 1.0) if how == "above" else downward(run, low - 1.0)
+            name = "Subtract all above" if how == "above" else "Subtract all below"
+            # Neighbouring strips overlap by half a millimetre: a strip ending exactly on a target's edge leaves a
+            # hairline flaw in it, and Lapin's next cut of that target then fails.
+            cut(targets, profile, strip["origin"], strip["right"], strip["near"] - OVERLAP, strip["far"] + OVERLAP, owner, name=name)
+            made += 1
+    return made
+
+
+def above(targets: list[str], operators: list[str], step: float = 0.1) -> int:
+    """Take away from the targets everything above the operators' lowest surface, over the operators' plan.
+
+    Returns how many cutters it took (one for a surface that falls one way, more where it falls two ways).
+    """
+    return _extrude("above", targets, operators, step)
+
+
+def below(targets: list[str], operators: list[str], step: float = 0.1) -> int:
+    """Take away from the targets everything below the operators' highest surface, over the operators' plan."""
+    return _extrude("below", targets, operators, step)
+
+
+def update(step: float = 0.1) -> int:
+    """Every above and below cut made here, worked out again from its operators as they are now. Returns how many."""
+    done = set()
+    for c in cutters():
+        owner = c["owner"] or ""
+        parts = owner.split("|")
+        if len(parts) != 4 or parts[0] != OWNER or owner in done:
+            continue
+        done.add(owner)
+        remove_cutters(owner)
+        standing = {n["id"] for n in _nodes()}
+        operators = [i for i in parts[2].split(",") if i in standing]
+        targets = [i for i in parts[3].split(",") if i in standing]
+        if operators and targets:
+            _extrude(parts[1], targets, operators, step)
+    return len(done)
+
+
+def make_whole(ids: list[str]) -> int:
+    """These elements made whole again: their operations removed, and the cutters left cutting nothing deleted."""
+    removed = remove_operations(ids)
+    snap = plain(lapin.snapshot())
+    used = {i for r in snap["relations"] if r["class"] == "IfcRelInterferesElements" for i in r["related"]}
+    idle = [c for c in cutters() if c["id"] not in used]
+    if idle:
+        lapin.element.delete(ids=[c["id"] for c in idle] + [c["profile"] for c in idle if c.get("profile")])
+    return removed

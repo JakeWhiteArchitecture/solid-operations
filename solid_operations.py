@@ -1,0 +1,230 @@
+# SPDX-License-Identifier: MIT
+"""Solid Operations for Lapin: cutting elements with other elements, as Archicad's Solid Element Operations do.
+
+Two kinds of operation:
+
+1. **Lapin's own booleans** (subtract, intersect, add) between elements Lapin made itself: one Studio solid less
+   another, two solids united. They stay live: move the operator and the target follows. Lapin ignores an operator a
+   script built (its body comes from the script), so these refuse one, saying so. With a wall as the target they
+   rarely do anything: Lapin's cut order lets the wall cut a Studio solid first, so the solid has a hole where the
+   wall is and takes nothing from it. Cut walls with a cutter.
+
+2. **Cutters**: an invisible solid, shaped as a profile in a vertical plane pushed out across it, that cuts the
+   elements it is given. The shape comes from your script, so it can be anything you can draw in a section: the
+   space above a roof's underside (Archicad's *subtraction with upward extrusion*), the space under a slab
+   (*downward extrusion*), a pocket for a wall plate. Rebuild one by removing it and cutting again.
+
+    import solid_operations as so
+
+    profile = so.upward([(0, 3.0), (6, 2.0)], top=5.0)         # everything above a sloping line, in the plane's own (s, z)
+    so.cut(walls, profile, origin=(0, 1), right=(1, 0), near=0, far=2, owner="my-script")
+    so.remove_cutters("my-script")
+
+The plane: a vertical plane through `origin` (a point on plan) running along `right` (a direction on plan). A
+profile point (s, z) lies at origin + s·right, at height z above the project's zero. The solid runs out of the plane
+along `extrusion_direction(right)` (`right` turned a quarter clockwise, seen from above), from `near` to `far`.
+
+Lapin draws each profile in a section view of its own plane, named "Cutter plane (Solid operations)": cutters in one
+plane share one view. Units are Lapin's: metres.
+"""
+
+import json
+import math
+
+import lapinbim as lapin
+
+VERSION = "0.1.0"
+PSET = "SolidOperations"
+PLANE_VIEW = "Cutter plane (Solid operations)"
+
+
+class SolidOperationsError(Exception):
+    """Something the caller can put right; its message says what."""
+
+
+def plain(value):
+    """A lapinbim value as ordinary Python lists and dicts."""
+    return json.loads(json.dumps(value, default=lambda o: getattr(o, "__dict__", str(o))))
+
+
+def _nodes() -> list[dict]:
+    return plain(lapin.snapshot())["nodes"]
+
+
+# ---------------------------------------------------------------------------
+# 1. Lapin's own booleans
+# ---------------------------------------------------------------------------
+
+def script_built(element_id: str) -> bool:
+    """Was the element's body made by a script? Lapin's own booleans ignore such an operator."""
+    attrs = plain(lapin.model[element_id].attrs)
+    return bool(attrs.get("scriptOwned") or attrs.get("owner", "").startswith("script:"))
+
+
+def _boolean(op: str, target: str, operators: list[str]) -> int:
+    operators = [o for o in dict.fromkeys(operators) if o != target]
+    if not operators:
+        raise SolidOperationsError("Give at least one operator besides the target.")
+    built = [o for o in operators if script_built(o)]
+    if built:
+        raise SolidOperationsError(
+            f"Lapin's own {op} ignores elements a script built ({len(built)} of the operators): cut with a cutter instead (cut()).")
+    return int(plain(lapin.studio.boolean(op=op, target=target, tools=operators))["added"])
+
+
+def subtract(target: str, operators: list[str]) -> int:
+    """The target less the operators, live. Returns how many operations were added."""
+    return _boolean("subtract", target, operators)
+
+
+def intersect(target: str, operators: list[str]) -> int:
+    """Only what the target and the operators share, live."""
+    return _boolean("intersect", target, operators)
+
+
+def add(target: str, operators: list[str]) -> int:
+    """The target and the operators united, live (Archicad's Addition)."""
+    return _boolean("union", target, operators)
+
+
+def remove_operations(ids: list[str]) -> int:
+    """Every operation these elements take part in, as target or operator, removed: each is whole again."""
+    return int(plain(lapin.studio.remove_boolean(ids=list(ids))).get("removed", 0))
+
+
+# ---------------------------------------------------------------------------
+# 2. Profiles (plain Python)
+# ---------------------------------------------------------------------------
+
+def upward(underside: list[tuple[float, float]], top: float) -> list[tuple[float, float]]:
+    """A profile of everything above a line, up to `top`: Archicad's upward extrusion, in the plane.
+
+    `underside` is a list of (s, z) points from one end to the other, in order along s (steps, where two points
+    share an s, are allowed). The profile closes it upward to the level `top`.
+    """
+    line = _ordered(underside)
+    if top <= max(z for _, z in line):
+        raise SolidOperationsError("The top of an upward profile must be above its whole underside.")
+    return line + [(line[-1][0], top), (line[0][0], top)]
+
+
+def downward(topside: list[tuple[float, float]], bottom: float) -> list[tuple[float, float]]:
+    """A profile of everything below a line, down to `bottom`: Archicad's downward extrusion, in the plane."""
+    line = _ordered(topside)
+    if bottom >= min(z for _, z in line):
+        raise SolidOperationsError("The bottom of a downward profile must be below its whole topside.")
+    return line + [(line[-1][0], bottom), (line[0][0], bottom)]
+
+
+def _ordered(line: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    pts = [(float(s), float(z)) for s, z in line]
+    if len(pts) < 2:
+        raise SolidOperationsError("A line needs two points at least.")
+    if any(b[0] < a[0] - 1e-9 for a, b in zip(pts, pts[1:])):
+        raise SolidOperationsError("A line's points must run in order along s.")
+    if pts[-1][0] - pts[0][0] < 1e-6:
+        raise SolidOperationsError("A line must have some length along s.")
+    return pts
+
+
+def unit(direction: tuple[float, float]) -> tuple[float, float]:
+    x, y = direction
+    size = math.hypot(x, y)
+    if size < 1e-9:
+        raise SolidOperationsError("A direction must have a length.")
+    return x / size, y / size
+
+
+def extrusion_direction(right: tuple[float, float]) -> tuple[float, float]:
+    """Which way a cutter's solid runs out of its plane: `right` turned a quarter clockwise, seen from above."""
+    rx, ry = unit(right)
+    return ry, -rx
+
+
+def to_model(origin: tuple[float, float], right: tuple[float, float], s: float, z: float, d: float = 0.0) -> tuple[float, float, float]:
+    """Where a profile point (s, z), pushed `d` out of its plane, lies in the model."""
+    rx, ry = unit(right)
+    nx, ny = extrusion_direction(right)
+    return origin[0] + s * rx + d * nx, origin[1] + s * ry + d * ny, z
+
+
+def area(profile: list[tuple[float, float]]) -> float:
+    """A profile's area: positive whichever way round it runs."""
+    n = len(profile)
+    return abs(sum(profile[k][0] * profile[(k + 1) % n][1] - profile[(k + 1) % n][0] * profile[k][1] for k in range(n))) / 2
+
+
+# ---------------------------------------------------------------------------
+# 3. Cutters
+# ---------------------------------------------------------------------------
+
+def plane_view(origin: tuple[float, float], right: tuple[float, float]) -> tuple[str, float]:
+    """The section view a profile in this plane is drawn on, and how far along `right` its start lies from `origin`.
+
+    A view of this name on the same line, facing the same way, is used again; otherwise one is made.
+    """
+    rx, ry = unit(right)
+    for node in _nodes():
+        props = node.get("props") or {}
+        if node["type"] != "LapinView" or node["name"] != PLANE_VIEW or props.get("kind") != "section":
+            continue
+        (sx, sy), (ex, ey) = props["start"], props["end"]
+        vx, vy = unit((ex - sx, ey - sy))
+        across = (origin[0] - sx) * -vy + (origin[1] - sy) * vx
+        if abs(vx * ry - vy * rx) < 1e-7 and vx * rx + vy * ry > 0 and abs(across) < 1e-6:
+            return node["id"], (sx - origin[0]) * rx + (sy - origin[1]) * ry
+    made = plain(lapin.view.create(kind="section", name=PLANE_VIEW, start=[origin[0], origin[1]],
+                                   end=[origin[0] + rx, origin[1] + ry]))
+    return made["id"], 0.0
+
+
+def cut(targets: list[str], profile: list[tuple[float, float]], origin: tuple[float, float], right: tuple[float, float],
+        near: float, far: float, owner: str, name: str = "Cutter", storey: str | None = None) -> str:
+    """Cut `targets` with a profile in a vertical plane, pushed out from `near` to `far`. Returns the cutter's id.
+
+    The cutter is a Studio solid that only cuts and is never drawn. `owner` names who made it, so it can be found
+    and removed again (cutters(), remove_cutters()).
+    """
+    targets = list(dict.fromkeys(targets))
+    if not targets:
+        raise SolidOperationsError("Give the elements to cut.")
+    if far - near < 1e-4:
+        raise SolidOperationsError("A cutter must run some way out of its plane: far must be beyond near.")
+    if len(profile) < 3 or area(profile) < 1e-8:
+        raise SolidOperationsError("A cutter's profile must enclose an area.")
+    view, start = plane_view(origin, right)
+    points = [[round(s - start, 6), round(z, 6)] for s, z in profile]  # the view measures s from its own start
+    draft = plain(lapin.drafting.draw(view_id=view, shape={"type": "polyline", "pts": points, "closed": True}))["ids"][0]
+    made = plain(lapin.studio.extrude(profile_id=draft, depth=far - near, offset=near, cut=targets, name=name,
+                                      storey_id=storey or lapin.model[targets[0]].storey))
+    lapin.element.set_param(id=made["id"], name="Owner", pset=PSET, kind="text", value=owner)
+    return made["id"]
+
+
+def _owner_of(attrs: dict) -> str | None:
+    for p in attrs.get("params") or []:
+        if p.get("pset") == PSET and p.get("name") == "Owner":
+            return p.get("value")
+    return None
+
+
+def cutters(owner: str | None = None) -> list[dict]:
+    """The cutters in the model (those of one owner, when given): [{id, name, owner, profile}]."""
+    out = []
+    for node in _nodes():
+        props = node.get("props") or {}
+        if props.get("void") is not True or props.get("operation") != "extrude":
+            continue
+        mine = _owner_of(plain(lapin.model[node["id"]].attrs))
+        if mine is not None and (owner is None or mine == owner):
+            out.append({"id": node["id"], "name": node["name"], "owner": mine, "profile": props.get("profile")})
+    return out
+
+
+def remove_cutters(owner: str) -> int:
+    """Remove every cutter of an owner, with its profile: what it cut is whole again. Returns how many went."""
+    found = cutters(owner)
+    ids = [c["id"] for c in found] + [c["profile"] for c in found if c.get("profile")]
+    if ids:
+        lapin.element.delete(ids=ids)
+    return len(found)

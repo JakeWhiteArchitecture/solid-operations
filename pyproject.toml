@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "solid-operations"
+version = "0.1.0"
+description = "Solid element operations for Lapin: Lapin's booleans, and cutters a script can shape"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+# lapinbim is not listed on purpose: inside Lapin, the Script panel's Python already has the copy that matches the
+# app, and a second copy from PyPI could be another version. Outside Lapin:  pip install lapinbim
+
+[tool.setuptools]
+py-modules = ["solid_operations"]

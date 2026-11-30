@@ -94,7 +94,7 @@ then Subtract all above.
 Inside Lapin, the Script panel uses your own Python (3.11 or newer). Install the library into it:
 
 ```bash
-pip install --user git+https://github.com/JakeWhiteArchitecture/solid-operations@v0.2.0
+pip install --user git+https://github.com/JakeWhiteArchitecture/solid-operations@main
 ```
 
 The repository is private, so git needs your GitHub sign-in; a local copy works too (`pip install --user ./solid-operations`).

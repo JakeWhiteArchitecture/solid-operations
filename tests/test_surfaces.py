@@ -144,8 +144,35 @@ class Strips(unittest.TestCase):
     def test_a_step_at_a_runs_end_is_tidied_away(self):
         run = [(0.0, 2.0), (1.0, 3.0), (1.0, 2.5)]  # drops at its end: the profile would double back
         self.assertEqual(so.tidy_ends(run, lowest=True), [(0.0, 2.0), (1.0, 3.0)])
-        self.assertEqual(so.tidy_ends([(0.0, 2.0), (0.0, 1.5), (1.0, 3.0)], lowest=True), [(0.0, 2.0), (1.0, 3.0)])
-        self.assertEqual(so.tidy_ends(run, lowest=False), [(0.0, 2.0), (1.0, 2.5)])
+        self.assertEqual(so.tidy_ends(run, lowest=False), [(0.0, 2.0), (1.0, 3.0)])  # either way, as it reaches the end
+        self.assertEqual(so.tidy_ends([(0.0, 2.0), (0.0, 1.5), (1.0, 3.0)], lowest=True), [(0.0, 1.5), (1.0, 3.0)])
+
+    def test_a_step_up_at_a_runs_end_keeps_the_surface_over_the_target(self):
+        # a wall's corner ending where a roof's soffit meets the face above it: what is past the edge is not taken,
+        # or the last stretch would tilt up to it and leave a sliver of the wall
+        run = [(-0.253, 2.8229), (-0.15, 2.895), (-0.15, 3.0781)]
+        self.assertEqual(so.tidy_ends(run, lowest=True), [(-0.253, 2.8229), (-0.15, 2.895)])
+        self.assertEqual(so.tidy_ends(run, lowest=False), [(-0.253, 2.8229), (-0.15, 2.895)])
+
+    def test_an_upright_step_of_rounding_is_taken_out(self):
+        # two faces of one plane, exported rounded a tenth of a millimetre apart, are no step
+        run = [(-0.3, 3.0), (0.1499, 2.8501), (0.1499, 2.85), (0.253, 2.747)]
+        self.assertEqual(so._straightened(run), [(-0.3, 3.0), (0.1499, 2.8501), (0.253, 2.747)])
+        real = [(-0.3, 3.0), (0.15, 2.85), (0.15, 3.06), (0.3, 3.06)]
+        self.assertEqual(so._straightened(real), real)
+
+    def test_a_pockets_run_on_slopes_into_it_where_the_surface_has_no_step(self):
+        base = [[(-0.5, 3.5), (0.0, 3.0), (1.0, 3.0)]]
+        run = [(-0.5, 3.5), (0.0, 3.0), (1.0, 2.0)]                 # leaves the base at 0.0, with no step
+        [pocket] = so._differs(run, base, True, so._stops([run] + base))
+        steps = [k for k in range(len(pocket) - 1) if abs(pocket[k + 1][0] - pocket[k][0]) < 1e-9]
+        self.assertEqual(steps, [], pocket)                          # no upright sliver of a face
+        self.assertLess(pocket[0][0], 0.0)                           # it still runs on, under the base
+        self.assertLess(pocket[0][1], so._at(run, pocket[0][0], 1))
+
+    def test_an_upright_spike_of_no_width_is_taken_out(self):
+        run = [(0.0, 2.0), (1.0, 2.87), (1.0, 3.07), (1.0, 2.88), (2.0, 3.5)]
+        self.assertEqual(so._straightened(run), [(0.0, 2.0), (1.0, 2.87), (1.0, 2.88), (2.0, 3.5)])
 
     def test_a_pyramid_falls_four_ways_and_takes_strips(self):
         apex = (2, 2, 1)

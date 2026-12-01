@@ -90,6 +90,14 @@ The stretches are then turned into as few cutters as will do, so the cut surface
 - **Lapin applies a wall's cutters in no set order**, so no two of them share a face: a pocket runs on half a
   millimetre along the surface past where it stops cutting more, and each stretch's surface is taken only across the
   wall itself. Faces that met exactly left a wall unsound for the next cut in some orders.
+- **No slivers of faces.** A pocket's run-on slopes straight into it where the surface has no step there, and an
+  upright step of under a quarter of a millimetre (two faces of one plane, rounded apart in the export) is taken
+  out. Faces a hair apart are what Lapin's booleans fail on.
+- **Where a stretch ends on a step** (a roof's soffit meeting the face above it, right at a wall's edge), the surface
+  as it reaches the end is kept, not the face beyond it: taking that tilted the stretch and left a sliver of the wall.
+- **A target Lapin still could not cut is cut again.** After cutting, each target is checked for a boolean Lapin
+  reports as failed; its cutters are made again (new ids, so another order), from the third time one cutter for each
+  stretch, up to six times.
 
 A gable roof with two wall plates over four walls takes six to eight cutters, and a wall under it about half a
 second. Cutters overlap their neighbours by half a millimetre: one ending exactly on a target's edge left a hairline

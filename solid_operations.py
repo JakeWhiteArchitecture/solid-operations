@@ -34,6 +34,8 @@ plane share one view. Units are Lapin's: metres.
 import io
 import json
 import math
+import os
+import sys
 import zipfile
 
 import lapinbim as lapin
@@ -164,6 +166,8 @@ def area(profile: list[tuple[float, float]]) -> float:
 # 3. Cutters
 # ---------------------------------------------------------------------------
 
+RETRIES = 6  # times a target Lapin could not cut is cut again
+_made_with: dict[str, str] = {}  # each cutter made by this program, and its profile
 _views: dict[tuple, tuple[str, float]] = {}  # plane views found during one operation, so the model is not read again for each
 
 
@@ -229,6 +233,7 @@ def cut(targets: list[str], profile: list[tuple[float, float]], origin: tuple[fl
     made = plain(lapin.studio.extrude(profile_id=draft, depth=far - near, offset=near, cut=targets, name=name,
                                       storey_id=storey or lapin.model[targets[0]].storey))
     lapin.element.set_param(id=made["id"], name="Owner", pset=PSET, kind="text", value=owner)
+    _made_with[made["id"]] = draft
     return made["id"]
 
 
@@ -390,7 +395,10 @@ def surface_along(tris: list[tuple], origin: tuple[float, float], direction: tup
 
 def _straightened(run: list[tuple[float, float]]) -> list[tuple[float, float]]:
     """A run without the points that lie on a straight line between their neighbours."""
-    run = [q for k, q in enumerate(run) if k == 0 or abs(q[0] - run[k - 1][0]) > 1e-9 or abs(q[1] - run[k - 1][1]) > 2e-5]
+    # An upright step of under a quarter of a millimetre is the exported surfaces' rounding (two faces meeting in one
+    # plane, rounded apart), not a step: kept, it is a sliver of a face, which Lapin's booleans cannot take.
+    run = [q for k, q in enumerate(run) if k == 0 or abs(q[0] - run[k - 1][0]) > 1e-9 or abs(q[1] - run[k - 1][1]) > ROUNDING_STEP]
+    run = _despiked(run)
     if len(run) < 3:
         return run
     out = [run[0]]
@@ -553,12 +561,11 @@ def strip_profiles(tris: list[tuple], lowest: bool, step: float = 0.1, across: t
                 runs[0] = [(lo, runs[0][0][1])] + runs[0]
             if runs and runs[-1][-1][0] < hi - 1e-6:
                 runs[-1] = runs[-1] + [(hi, runs[-1][-1][1])]
-            # And on, level, a little past the target's faces: a cutter whose side lies exactly on a face leaves a skin
-            # of no thickness standing there, full height (seen as a line through the roof).
-            if runs:
-                runs[0] = [(lo - EDGE_RUN, runs[0][0][1])] + runs[0]
-                runs[-1] = runs[-1] + [(hi + EDGE_RUN, runs[-1][-1][1])]
-            return [_straightened(r) for r in runs]
+            # No upright step at the target's edge: the strips' shared surface would take it as a spike of no width.
+            # Points along s snapped to a tenth of a millimetre: strips worked out from faces rounded a little apart
+            # give steps a few micrometres off upright, and slivers that thin beside another cutter's face are what
+            # Lapin's booleans cannot take.
+            return [_straightened(tidy_ends(_unique([(_snap(a), z) for a, z in r]), lowest)) for r in runs]
 
         groups = []  # [near, far, faces, lo, hi, runs]: neighbouring stretches one profile serves
         pending = None
@@ -720,6 +727,18 @@ def _differs(run: list[tuple[float, float]], base: list[list[tuple[float, float]
         _add(cur, s1, z1)
     if len(cur) > 1:
         out.append(cur)
+
+    def worth(r):  # a sliver (under half a millimetre deeper than the base, or under a millimetre long) cuts nothing
+        if r[-1][0] - r[0][0] < 1e-3:  # anyone could see, and slivers are what Lapin's booleans cannot take
+            return False
+        depth = 0.0
+        for a, z in r:
+            zb = next((v for v in (_at(b, a, 1) if a < b[-1][0] else _at(b, a, -1) for b in base) if v is not None), None)
+            if zb is None:
+                return True
+            depth = max(depth, (zb - z) if lowest else (z - zb))
+        return depth >= POCKET_MIN
+    out = [r for r in out if worth(r)]
     # Each stretch runs on half a millimetre along the run past where it stops cutting more, so a pocket's ends never
     # lie on the base's own faces: Lapin applies a wall's cutters in no set order, and faces that meet exactly can
     # leave the wall unsound for the next cut.
@@ -729,10 +748,24 @@ def _differs(run: list[tuple[float, float]], base: list[list[tuple[float, float]
             continue
         start, end = max(run[0][0], r[0][0] - OVERLAP), min(run[-1][0], r[-1][0] + OVERLAP)
         head, tail = [], []
+        # The run-on lies a hair under the base's surface (over it, for everything below), never on it: two cutters
+        # with faces on one another fail Lapin's booleans in some of the orders it applies them in.
+        sink = -SINK if lowest else SINK
+
+        def low(z):
+            return None if z is None else z + sink
+        # Where the run has no step there, the run-on slopes straight into the stretch: an upright step of only the
+        # hair it lies under the base is a sliver of a face, and Lapin's booleans fail on those too.
+        def stepped(a, z):
+            return z is not None and abs(z - a) > 2 * SINK
         if start < r[0][0] - 1e-9:  # back along the run, up any step it makes where the stretch starts
-            head = [(start, _at(run, start, 1)), (r[0][0], _at(run, r[0][0], -1))]
+            head = [(start, low(_at(run, start, 1)))]
+            if stepped(r[0][1], low(_at(run, r[0][0], -1))):
+                head.append((r[0][0], low(_at(run, r[0][0], -1))))
         if end > r[-1][0] + 1e-9:   # and on along it, down any step where the stretch stops
-            tail = [(r[-1][0], _at(run, r[-1][0], 1)), (end, _at(run, end, -1))]
+            tail = [(end, low(_at(run, end, -1)))]
+            if stepped(r[-1][1], low(_at(run, r[-1][0], 1))):
+                tail.insert(0, (r[-1][0], low(_at(run, r[-1][0], 1))))
         pts = []
         for q in head + r + tail:
             if q[1] is not None:
@@ -741,18 +774,72 @@ def _differs(run: list[tuple[float, float]], base: list[list[tuple[float, float]
     return grown
 
 
+SNAP = 1e-4  # cutters' points along s, to a tenth of a millimetre
+ROUNDING_STEP = 2.5e-4  # an upright step smaller than this in a run is rounding, and is taken out
+SINK = 1e-4  # how far a pocket's run-on lies under the base's surface
+POCKET_MIN = 5e-4  # a pocket cutting less than this deeper than the base is left out
+
+
+def _snap(a: float) -> float:
+    return round(round(a / SNAP) * SNAP, 6)
+
+
+def _despiked(run: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """A run without upright spikes (up and straight back down, or down and up, within a micrometre along s): a profile
+    with one touches itself, and the solid made of it is not closed, so Lapin cannot cut with it."""
+    run = list(run)
+    changed = True
+    while changed and len(run) >= 3:
+        changed = False
+        for k in range(1, len(run) - 1):
+            (a0, z0), (a1, z1), (a2, z2) = run[k - 1], run[k], run[k + 1]
+            if abs(a0 - a1) < 1e-6 and abs(a1 - a2) < 1e-6 and (z1 - z0) * (z2 - z1) < 0:
+                run = run[:k] + run[k + 1:]
+                changed = True
+                break
+    return run
+
+
+def _unique(run: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """A run without a point repeated straight after itself (an edge of no length in the profile), and without spikes;
+    its points along s snapped to SNAP."""
+    out = []
+    for q in ((_snap(a), z) for a, z in run):
+        if not out or abs(q[0] - out[-1][0]) > 1e-7 or abs(q[1] - out[-1][1]) > 1e-7:
+            out.append(q)
+    return _despiked(out)
+
+
+def past_faces(run: list[tuple[float, float]], outline: list, c: dict) -> list[tuple[float, float]]:
+    """A cutter's run carried on, level, EDGE_RUN past the target's faces where it reaches them: a cutter whose side lies
+    exactly on a face leaves a skin of no thickness standing there, full height (seen as a line through a roof). Only a
+    finished cutter's ends that reach the target's edge, so the surface the strips share is not changed."""
+    if len(run) < 2:
+        return run
+    g = c["right"]
+    n = extrusion_direction(g)
+    part = slab(outline, n, min(c["near"], c["far"]), max(c["near"], c["far"]))
+    if not part:
+        return run
+    ss = [x * g[0] + y * g[1] for x, y in part]
+    lo, hi = min(ss), max(ss)
+    if lo - EDGE_RUN + 1e-9 < run[0][0] <= lo + 1e-4:
+        run = [(lo - EDGE_RUN, run[0][1])] + run
+    if hi - 1e-4 <= run[-1][0] < hi + EDGE_RUN - 1e-9:
+        run = run + [(hi + EDGE_RUN, run[-1][1])]
+    return run
+
+
 def tidy_ends(run: list[tuple[float, float]], lowest: bool) -> list[tuple[float, float]]:
     """A run without a step at either end: the profile rises (or falls) upright from its ends anyway, and a step there
-    would make it double back on itself, which Lapin cannot cut with. The point the profile turns from is kept: the
-    higher for everything above, the lower for everything below."""
+    would make it double back on itself, which Lapin cannot cut with. The inner point is kept, the surface as it
+    reaches the end: what lies past the end (a face beyond a wall's edge) is not over the target, and taking it
+    would tilt the run's last stretch and leave a sliver of the target standing."""
     run = list(run)
-    pick = max if lowest else min
     while len(run) > 2 and abs(run[-1][0] - run[-2][0]) < 1e-9:
-        z = pick(run[-1][1], run[-2][1])
-        run = run[:-2] + [(run[-1][0], z)]
+        run = run[:-1]
     while len(run) > 2 and abs(run[1][0] - run[0][0]) < 1e-9:
-        z = pick(run[0][1], run[1][1])
-        run = [(run[0][0], z)] + run[2:]
+        run = run[1:]
     return run
 
 
@@ -869,32 +956,50 @@ def _extrude(how: str, targets: list[str], operators: list[str], step: float) ->
     lowest = how == "above"
     _views.clear()
     made = 0
-    for target in targets:
-        # Each target on its own, with only what lies over it: an edge running at a slant beyond it (a gable's
-        # overhang) changes nothing, and its cutters run only across it.
+    def cut_target(target: str, alone: bool) -> list[str]:
+        """Cut one target; the ids of what was made. alone: each strip its own cutter (no shared base)."""
+        made_here = []
         outline = outlines[target]
         tris = [t for t, h in zip(every, shapes) if overlaps(h, outline, margin=-1e-4)]  # over it, not just touching
         if not tris:
-            continue
+            return made_here
         plans = by_direction(tris, outline, lowest) or [tris]  # each way the faces fall exact, where that is the whole truth
-        cutters = []
+        cutters_ = []
         for group in plans:
             g, _ = main_direction(group)
             along = _reach(outline, g)
             ss = [x * g[0] + y * g[1] for x, y in outline]
             strips = strip_profiles(group, lowest=lowest, step=step, across=(min(ss) - 0.05, max(ss) + 0.05),
                                     along=(along[0] - 0.01, along[1] + 0.01), outline=outline)
-            cutters += base_and_pockets([x for x in strips if x["runs"]], lowest=lowest)
-        for c in cutters:
+            strips = [x for x in strips if x["runs"]]
+            cutters_ += strips if alone else base_and_pockets(strips, lowest=lowest)
+        for c in cutters_:
             for run in c["runs"]:
-                run = tidy_ends(run, lowest)
+                run = past_faces(tidy_ends(_unique(run), lowest), outline, c)
                 if run[-1][0] - run[0][0] < 2 * OVERLAP:
                     continue  # nothing to cut
                 profile = upward(run, high + 1.0) if lowest else downward(run, low - 1.0)
                 # Cutters overlap their neighbours by half a millimetre along the strips: one ending exactly on a
                 # target's edge leaves a hairline flaw in it, and Lapin's next cut of that target then fails.
-                cut([target], profile, c["origin"], c["right"], c["near"] - OVERLAP, c["far"] + OVERLAP, owner, name=name, storey=storey)
-                made += 1
+                made_here.append(cut([target], profile, c["origin"], c["right"], c["near"] - OVERLAP, c["far"] + OVERLAP,
+                                     owner, name=name, storey=storey))
+        return made_here
+
+    mine = {target: cut_target(target, alone=False) for target in targets}
+    # Lapin applies a target's cutters in the order of their ids, which differ every time: in some orders its booleans
+    # fail on faces that meet within a hair. Where one failed, the target's cutters are made again (other ids, another
+    # order), from the third time one cutter for each strip, the plainest set.
+    for attempt in range(RETRIES + 1):
+        failing = [t for t in targets if mine.get(t) and t in _failing(targets)]
+        if os.environ.get("SO_DEBUG"):
+            print("SO retry", attempt, failing, file=sys.stderr)
+        if not failing or attempt == RETRIES:
+            break
+        for target in failing:
+            gone = mine[target] + [_made_with[c] for c in mine[target] if c in _made_with]
+            lapin.element.delete(ids=gone)
+            mine[target] = cut_target(target, alone=attempt >= 2)
+    made = sum(len(v) for v in mine.values())
     if not made:
         raise SolidOperationsError("None of the operators lies over the elements to cut.")
     return made
@@ -989,6 +1094,16 @@ def _in_polygon(poly: list, x: float, y: float) -> bool:
         if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
             inside = not inside
     return inside
+
+
+def _failing(ids: list[str]) -> set[str]:
+    """Which of the elements Lapin could not cut (a boolean it reports as failed)."""
+    try:
+        snap = plain(lapin.snapshot())
+    except Exception:  # noqa: BLE001
+        return set()
+    wanted = set(ids)
+    return {r["nodeId"] for r in snap.get("render") or [] if r.get("nodeId") in wanted and (r.get("problems") or r.get("diagnostics"))}
 
 
 def above(targets: list[str], operators: list[str], step: float = 0.1) -> int:

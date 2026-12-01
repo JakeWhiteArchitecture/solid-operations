@@ -952,8 +952,24 @@ def _reach(outline: list[tuple[float, float]], g: tuple[float, float]) -> tuple[
     return min(ts), max(ts)
 
 
+def box_of(element: str) -> list[list[float]]:
+    """An element's box, [[xmin, ymin, zmin], [xmax, ymax, zmax]], read without keeping a measure: Lapin keeps at most 200
+    measures on a connection, and a Python that stays open (the Script panel's) would run out of them."""
+    name = f"element.{element}.bbox"
+    try:
+        return plain(lapin.measure_value(name))
+    except AttributeError:  # a lapinbim without measure_value: define it, read it, let it go
+        try:
+            return plain(lapin.measure(name))
+        finally:
+            try:
+                lapin.remove_measure(name)
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def _bbox(ids: list[str]) -> tuple[float, float]:
-    boxes = [plain(lapin.measure(f"element.{i}.bbox")) for i in ids]
+    boxes = [box_of(i) for i in ids]
     return min(b[0][2] for b in boxes), max(b[1][2] for b in boxes)
 
 

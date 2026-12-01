@@ -74,7 +74,10 @@ are left out).
   split across the fall wherever a corner of the faces over it lies, and each stretch takes the lowest of all those
   faces at once. A face's diagonal or the mitre at a wall's corner changes nothing, and neighbouring stretches that
   one profile serves become one cutter.
-- **A surface that falls two ways** (a hip) is followed in steps, a **Hip step** wide.
+- **A surface that falls two ways** over a target (the end of a hip or half hip over its wall) is cut one way at a
+  time, each exactly: the cuts together leave the lowest of them, which is the roof's underside wherever the roof is
+  the lowest of its planes. That is checked at points all over the target first; where it is not so (under a valley),
+  the surface is followed in steps, a **Hip step** wide.
 - **Where a target runs on past the operators' edge** (a wall's corner beyond a roof's verge), the cut carries on
   level from that edge to the target's end, so no corner is left standing at full height.
 

@@ -141,6 +141,12 @@ class Strips(unittest.TestCase):
         strips = so.strip_profiles(tris, lowest=True, outline=wall, along=(-0.01, 4.01) if so.extrusion_direction(g)[0] > 0 else (-4.01, 0.01))
         self.assertEqual(len(so.base_and_pockets(strips, lowest=True)), 1)
 
+    def test_a_step_at_a_runs_end_is_tidied_away(self):
+        run = [(0.0, 2.0), (1.0, 3.0), (1.0, 2.5)]  # drops at its end: the profile would double back
+        self.assertEqual(so.tidy_ends(run, lowest=True), [(0.0, 2.0), (1.0, 3.0)])
+        self.assertEqual(so.tidy_ends([(0.0, 2.0), (0.0, 1.5), (1.0, 3.0)], lowest=True), [(0.0, 2.0), (1.0, 3.0)])
+        self.assertEqual(so.tidy_ends(run, lowest=False), [(0.0, 2.0), (1.0, 2.5)])
+
     def test_a_pyramid_falls_four_ways_and_takes_strips(self):
         apex = (2, 2, 1)
         base = [(0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0)]

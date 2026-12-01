@@ -1,4 +1,4 @@
-# lapin: name="Solid operations", version="0.3.1", requires="scripting"
+# lapin: name="Solid operations", version="0.4.0", requires="scripting"
 # SPDX-License-Identifier: MIT
 """The Solid operations palette: cut elements with other elements, from a small floating panel in My tools.
 

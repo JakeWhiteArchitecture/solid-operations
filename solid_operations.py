@@ -38,7 +38,7 @@ import zipfile
 
 import lapinbim as lapin
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 PSET = "SolidOperations"
 PLANE_VIEW = "Cutter plane (Solid operations)"
 LAYER = "SOLID OPERATIONS"  # the drafting layer cutter profiles are drawn on, kept hidden so they never show in 3D
@@ -719,6 +719,21 @@ def _differs(run: list[tuple[float, float]], base: list[list[tuple[float, float]
     return grown
 
 
+def tidy_ends(run: list[tuple[float, float]], lowest: bool) -> list[tuple[float, float]]:
+    """A run without a step at either end: the profile rises (or falls) upright from its ends anyway, and a step there
+    would make it double back on itself, which Lapin cannot cut with. The point the profile turns from is kept: the
+    higher for everything above, the lower for everything below."""
+    run = list(run)
+    pick = max if lowest else min
+    while len(run) > 2 and abs(run[-1][0] - run[-2][0]) < 1e-9:
+        z = pick(run[-1][1], run[-2][1])
+        run = run[:-2] + [(run[-1][0], z)]
+    while len(run) > 2 and abs(run[1][0] - run[0][0]) < 1e-9:
+        z = pick(run[0][1], run[1][1])
+        run = [(run[0][0], z)] + run[2:]
+    return run
+
+
 def base_and_pockets(strips: list[dict], lowest: bool) -> list[dict]:
     """The strips as cutters: one base the whole length, and pockets only where a strip's surface cuts more.
 
@@ -839,13 +854,18 @@ def _extrude(how: str, targets: list[str], operators: list[str], step: float) ->
         tris = [t for t, h in zip(every, shapes) if overlaps(h, outline, margin=-1e-4)]  # over it, not just touching
         if not tris:
             continue
-        g, _ = main_direction(tris)
-        along = _reach(outline, g)
-        ss = [x * g[0] + y * g[1] for x, y in outline]
-        strips = strip_profiles(tris, lowest=lowest, step=step, across=(min(ss) - 0.05, max(ss) + 0.05),
-                                along=(along[0] - 0.01, along[1] + 0.01), outline=outline)
-        for c in base_and_pockets([x for x in strips if x["runs"]], lowest=lowest):
+        plans = by_direction(tris, outline, lowest) or [tris]  # each way the faces fall exact, where that is the whole truth
+        cutters = []
+        for group in plans:
+            g, _ = main_direction(group)
+            along = _reach(outline, g)
+            ss = [x * g[0] + y * g[1] for x, y in outline]
+            strips = strip_profiles(group, lowest=lowest, step=step, across=(min(ss) - 0.05, max(ss) + 0.05),
+                                    along=(along[0] - 0.01, along[1] + 0.01), outline=outline)
+            cutters += base_and_pockets([x for x in strips if x["runs"]], lowest=lowest)
+        for c in cutters:
             for run in c["runs"]:
+                run = tidy_ends(run, lowest)
                 if run[-1][0] - run[0][0] < 2 * OVERLAP:
                     continue  # nothing to cut
                 profile = upward(run, high + 1.0) if lowest else downward(run, low - 1.0)
@@ -856,6 +876,97 @@ def _extrude(how: str, targets: list[str], operators: list[str], step: float) ->
     if not made:
         raise SolidOperationsError("None of the operators lies over the elements to cut.")
     return made
+
+
+def _groups(tris: list[tuple]) -> list[list[tuple]]:
+    """The faces in groups by the way they fall on plan (to within a degree, either sense), the level ones in every group."""
+    axes, groups, level = [], [], []
+    for t in tris:
+        f = _flat(t)
+        if not f:
+            continue
+        _, (_, b, c), det = f
+        size = math.hypot(b, c)
+        if size < FLAT or abs(det) < 2e-4:
+            level.append(t)
+            continue
+        ux, uy = b / size, c / size
+        for k, (ax, ay) in enumerate(axes):
+            if abs(ux * ay - uy * ax) < 0.0175:
+                groups[k].append(t)
+                break
+        else:
+            axes.append((ux, uy))
+            groups.append([t])
+    return [g + level for g in groups]
+
+
+def _strip_surface(strips: list[dict], g, n, x: float, y: float) -> float | None:
+    """The surface the strips cut along at a point on plan: the lowest of their runs over it; None where none is."""
+    s_, t_ = x * g[0] + y * g[1], x * n[0] + y * n[1]
+    best = None
+    for st in strips:
+        lo, hi = min(st["near"], st["far"]), max(st["near"], st["far"])
+        if not lo - 1e-9 <= t_ <= hi + 1e-9:
+            continue
+        for run in st["runs"]:
+            z = _at(run, s_, 1) if s_ < run[-1][0] else _at(run, s_, -1)
+            if z is not None:
+                best = z if best is None else min(best, z)
+    return best
+
+
+def by_direction(tris: list[tuple], outline: list, lowest: bool) -> list[list[tuple]] | None:
+    """Faces falling two or more ways over a target, as groups each cut exactly on its own, when that is right.
+
+    The cuts of several groups together take away everything above the lowest of them: right under the hips and
+    ridges of a roof (there its underside is the lowest of its planes), wrong under a valley. So the groups are used
+    only when, at points all over the target, the lowest of their strips is the operators' own lowest surface to a
+    millimetre; otherwise None, and the faces are followed in steps as one."""
+    if not lowest:
+        return None
+    groups = _groups(tris)
+    if len(groups) < 2:
+        return None
+    ss_all = []
+    for group in groups:
+        g, single = main_direction(group)
+        if not single:
+            return None
+        n = extrusion_direction(g)
+        along = _reach(outline, g)
+        ss = [x * g[0] + y * g[1] for x, y in outline]
+        strips = strip_profiles(group, lowest=True, across=(min(ss) - 0.05, max(ss) + 0.05),
+                                along=(along[0] - 0.01, along[1] + 0.01), outline=outline)
+        ss_all.append((strips, g, n))
+    flats = [f for f in (_flat(t) for t in tris) if f]
+    xs, ys = [p[0] for p in outline], [p[1] for p in outline]
+    cx, cy = sum(xs) / len(xs), sum(ys) / len(ys)
+    checked = 0
+    for i in range(1, 24):
+        for j in range(1, 24):
+            x = min(xs) + (max(xs) - min(xs)) * i / 24
+            y = min(ys) + (max(ys) - min(ys)) * j / 24
+            if not _in_polygon(outline, x, y):
+                continue
+            # a hair towards the middle: a point on a face's very edge can read the face beside it
+            x, y = x + (cx - x) * 1e-4, y + (cy - y) * 1e-4
+            true = [f[1][0] + f[1][1] * x + f[1][2] * y for f in flats if _inside(f[0], f[2], x, y)]
+            mine = [z for z in (_strip_surface(st, g, n, x, y) for st, g, n in ss_all) if z is not None]
+            if not true:
+                continue
+            if not mine or abs(min(true) - min(mine)) > 0.001:
+                return None
+            checked += 1
+    return groups if checked else None
+
+
+def _in_polygon(poly: list, x: float, y: float) -> bool:
+    inside = False
+    for (x1, y1), (x2, y2) in zip(poly, poly[1:] + poly[:1]):
+        if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+            inside = not inside
+    return inside
 
 
 def above(targets: list[str], operators: list[str], step: float = 0.1) -> int:

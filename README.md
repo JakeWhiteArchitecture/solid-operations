@@ -66,13 +66,22 @@ so.remove_cutters("my-script")   # gone, and the wall is whole again
 
 ## How Subtract all above works
 
-It reads the operators' surfaces back from Lapin (an OBJ export of just those elements), finds their lowest surface
-along strips that run the way the faces fall, and cuts the targets with one cutter per strip. A strip breaks wherever
-a corner of the operators lies across it, so a roof that falls one way, with wall plates under part of it, is cut
-exactly: for a gable roof and two plates that is five cutters. Where a surface also falls across the strips (a hip),
-each strip is split into pieces a **Hip step** wide and the cut steps by that much. Neighbouring strips overlap by
-half a millimetre: a strip ending exactly on a target's edge left a hairline flaw that made Lapin's next cut of that
-target fail.
+It reads the operators' surfaces back from Lapin (an OBJ export of just those elements) and finds their lowest
+surface along strips that run the way the faces fall. A strip breaks wherever a corner of the operators lies across
+it, so a surface that falls one way is followed exactly; where it also falls across the strips (a hip), each strip is
+split into pieces a **Hip step** wide and the cut steps by that much.
+
+The strips are then turned into as few cutters as will do, so the cut surfaces carry no seams:
+
+- **Each target is cut only by the strips over it.** A gable wall under the end of a roof gets one cutter of its own;
+  the eaves walls, which run the whole length, get theirs.
+- **A base cutter runs the whole length**, following the surface wherever every strip over those targets agrees, so a
+  wall's brick and insulation are cut by one piece end to end.
+- **Pockets** cut only where a strip's surface lies lower than the base: the notch over a wall plate, along the plate.
+
+For a gable roof with two wall plates over four walls that is eight cutters, and the only lines left on the walls are
+the joints between them and the step where a plate ends. Cutters overlap their neighbours by half a millimetre: one
+ending exactly on a target's edge left a hairline flaw that made Lapin's next cut of that target fail.
 
 The targets must reach up into the operators first (Lapin does not stretch them): raise the walls past the roof,
 then Subtract all above.
@@ -111,7 +120,7 @@ Against a running Lapin (it starts a **new project**, so save your work first):
 python tests/lapin_check.py
 ```
 
-Both pass on a development build of Lapin on Linux (lapin-pro commit `4a46f41`, 30 November 2026): 18 plain tests,
+Both pass on a development build of Lapin on Linux (lapin-pro commit `4a46f41`, 1 December 2026): 19 plain tests,
 and a check that cuts a wall with an upward cutter and a pocket in the same plane and compares the areas lost (3.0
 and 3.5 m², exactly as drawn), removes them by owner, subtracts one Studio solid from another, and refuses a
 script-built operator. Subtract all above was also run from the palette's Cut button on a Concept Roof with two wall

@@ -417,6 +417,128 @@ def _same(a, b) -> bool:
                                     for x, y in zip(a, b))
 
 
+def _add(cur: list[tuple[float, float]], s: float, z: float) -> None:
+    """A point onto a run, unless it repeats the last one (within the micrometres the exported surfaces are rounded to)."""
+    point = (round(s, 6), round(z, 6))
+    if not cur or abs(cur[-1][0] - point[0]) > 1e-9 or abs(cur[-1][1] - point[1]) > 2e-5:
+        cur.append(point)
+
+
+def _at(run: list[tuple[float, float]], s: float, side: int) -> float | None:
+    """A run's z at s, from the left (side -1) or the right (+1) of a step; None where the run is not."""
+    if s < run[0][0] - 1e-9 or s > run[-1][0] + 1e-9:
+        return None
+    pts = run if side > 0 else run[::-1]
+    for (a0, z0), (a1, z1) in zip(pts, pts[1:]):
+        lo, hi = min(a0, a1), max(a0, a1)
+        if lo - 1e-9 <= s <= hi + 1e-9 and hi - lo > 1e-9:
+            if (side > 0 and s < hi - 1e-9) or (side < 0 and s > lo + 1e-9) or s in (run[0][0], run[-1][0]):
+                return z0 + (z1 - z0) * (s - a0) / (a1 - a0)
+    ends = [z for a_, z in run if abs(a_ - s) < 1e-9]
+    return ends[-1 if side > 0 else 0] if ends else None
+
+
+def _stops(runs: list[list[tuple[float, float]]]) -> list[float]:
+    """Every s where one of the runs bends or steps, and where two of them cross."""
+    stops = {round(a_, 9) for run in runs for a_, _ in run}
+    segs = [(a0, z0, a1, z1) for run in runs for (a0, z0), (a1, z1) in zip(run, run[1:]) if a1 - a0 > 1e-9]
+    for i, (a0, z0, a1, z1) in enumerate(segs):
+        k0 = (z1 - z0) / (a1 - a0)
+        for b0, y0, b1, y1 in segs[i + 1:]:
+            lo, hi = max(a0, b0), min(a1, b1)
+            if hi - lo < 1e-9:
+                continue
+            k1 = (y1 - y0) / (b1 - b0)
+            if abs(k0 - k1) < 1e-12:
+                continue
+            x = ((y0 - k1 * b0) - (z0 - k0 * a0)) / (k0 - k1)
+            if lo + 1e-9 < x < hi - 1e-9:
+                stops.add(round(x, 9))
+    return sorted(stops)
+
+
+def _envelope(runs: list[list[tuple[float, float]]], pick, stops: list[float]) -> list[list[tuple[float, float]]]:
+    """The runs' upper (pick=max) or lower envelope, only where every run is: as runs of (s, z)."""
+    out, cur = [], []
+    for s_ in stops:
+        left = [_at(r, s_, -1) for r in runs]
+        right = [_at(r, s_, 1) for r in runs]
+        l = pick(left) if None not in left else None
+        r = pick(right) if None not in right else None
+        for z in (l, r):
+            if z is None:
+                if cur and len(cur) > 1:
+                    out.append(cur)
+                cur = []
+            else:
+                _add(cur, s_, z)
+    if len(cur) > 1:
+        out.append(cur)
+    return [_straightened(r) for r in out if r[-1][0] - r[0][0] > 1e-6]
+
+
+def _differs(run: list[tuple[float, float]], base: list[list[tuple[float, float]]], lowest: bool, stops: list[float]) -> list[list[tuple[float, float]]]:
+    """The stretches of a run that cut more than the base: below it for everything above, or where there is no base."""
+    out, cur = [], []
+    for s_ in stops:
+        for side in (-1, 1):
+            z = _at(run, s_, side)
+            zb = next((v for v in (_at(b, s_, side) for b in base) if v is not None), None)
+            more = z is not None and (zb is None or (z < zb - 1e-4 if lowest else z > zb + 1e-4))
+            if more:
+                _add(cur, s_, z)
+            elif cur:
+                if z is not None:
+                    _add(cur, s_, z)
+                if len(cur) > 1:
+                    out.append(cur)
+                cur = []
+    if len(cur) > 1:
+        out.append(cur)
+    return [_straightened(r) for r in out if r[-1][0] - r[0][0] > 1e-6]
+
+
+def base_and_pockets(strips: list[dict], lowest: bool) -> list[dict]:
+    """The strips as cutters: one base the whole length, and pockets only where a strip's surface cuts more.
+
+    The base follows the surface wherever every strip agrees (the highest of their surfaces, for everything above),
+    so a wall's brick under a roof that only changes over its wall plate is cut by one piece, with no seam drawn
+    across it. Each strip then cuts its own pockets where its surface lies lower; neighbouring strips with the same
+    pockets share them. Each cutter: {origin, right, near, far, runs}.
+    """
+    if not strips:
+        return []
+    runs = [r for x in strips for r in x["runs"]]
+    stops = _stops(runs)
+    strip_runs = [x["runs"][0] if len(x["runs"]) == 1 else None for x in strips]
+    if None in strip_runs:  # a strip with a gap: no common base, each strip cuts alone
+        return strips
+    base = _envelope(strip_runs, max if lowest else min, stops)
+    right = strips[0]["right"]
+    out = [{"origin": (0.0, 0.0), "right": right, "near": strips[0]["near"], "far": strips[-1]["far"], "runs": base, "base": True}]
+    for x in strips:
+        extra = _differs(x["runs"][0], base, lowest, stops)
+        if not extra:
+            continue
+        last = out[-1]
+        if not last.get("base") and abs(last["far"] - x["near"]) < 1e-9 and _same(last["runs"], extra):
+            last["far"] = x["far"]
+        else:
+            out.append({"origin": (0.0, 0.0), "right": right, "near": x["near"], "far": x["far"], "runs": extra})
+    return [o for o in out if o["runs"]]
+
+
+def _reach(targets: list[str], tris: list[tuple]) -> tuple[float, float]:
+    """How far the targets run across the strips (along the strips' push)."""
+    g, _ = main_direction(tris)
+    n = extrusion_direction(g)
+    ts = []
+    for i in targets:
+        (x0, y0, _), (x1, y1, _) = plain(lapin.measure(f"element.{i}.bbox"))
+        ts += [x * n[0] + y * n[1] for x in (x0, x1) for y in (y0, y1)]
+    return min(ts), max(ts)
+
+
 def _bbox(ids: list[str]) -> tuple[float, float]:
     boxes = [plain(lapin.measure(f"element.{i}.bbox")) for i in ids]
     return min(b[0][2] for b in boxes), max(b[1][2] for b in boxes)
@@ -433,16 +555,28 @@ def _extrude(how: str, targets: list[str], operators: list[str], step: float) ->
     low, high = _bbox(targets + operators)
     owner = "|".join([OWNER, how, ",".join(operators), ",".join(targets)])
     made = 0
-    for strip in strip_profiles(tris, lowest=how == "above", step=step):
-        for run in strip["runs"]:
-            if run[-1][0] - run[0][0] < 1e-4:
-                continue
-            profile = upward(run, high + 1.0) if how == "above" else downward(run, low - 1.0)
-            name = "Subtract all above" if how == "above" else "Subtract all below"
-            # Neighbouring strips overlap by half a millimetre: a strip ending exactly on a target's edge leaves a
-            # hairline flaw in it, and Lapin's next cut of that target then fails.
-            cut(targets, profile, strip["origin"], strip["right"], strip["near"] - OVERLAP, strip["far"] + OVERLAP, owner, name=name)
-            made += 1
+    name = "Subtract all above" if how == "above" else "Subtract all below"
+    lowest = how == "above"
+    strips = strip_profiles(tris, lowest=lowest, step=step)
+    groups: dict[tuple, list[str]] = {}
+    spans: dict[str, tuple[float, float]] = {}
+    for t in targets:  # each target is cut only by the strips over it, so a seam never crosses a wall another strip cuts
+        t0, t1 = _reach([t], tris)
+        spans[t] = (t0, t1)
+        over = tuple(k for k, x in enumerate(strips) if min(x["far"], t1) - max(x["near"], t0) > 1e-4)
+        if over:
+            groups.setdefault(over, []).append(t)
+    for over, members in groups.items():
+        t0 = min(spans[t][0] for t in members) - 0.01
+        t1 = max(spans[t][1] for t in members) + 0.01
+        mine = [dict(strips[k], near=max(strips[k]["near"], t0), far=min(strips[k]["far"], t1)) for k in over]
+        for c in base_and_pockets(mine, lowest=lowest):
+            for run in c["runs"]:
+                profile = upward(run, high + 1.0) if lowest else downward(run, low - 1.0)
+                # Cutters overlap their neighbours by half a millimetre along the strips: one ending exactly on a
+                # target's edge leaves a hairline flaw in it, and Lapin's next cut of that target then fails.
+                cut(members, profile, c["origin"], c["right"], c["near"] - OVERLAP, c["far"] + OVERLAP, owner, name=name)
+                made += 1
     return made
 
 

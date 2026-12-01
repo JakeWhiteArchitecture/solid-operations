@@ -95,6 +95,24 @@ class Strips(unittest.TestCase):
         spans = [(round(-x["far"], 6), round(-x["near"], 6)) if x["right"][1] < 0 else (round(x["near"], 6), round(x["far"], 6)) for x in strips]
         self.assertEqual(sorted(spans), [(0.0, 0.1), (0.1, 7.9), (7.9, 8.0)])
 
+    def test_one_base_the_whole_length_and_a_pocket_only_over_the_plate(self):
+        roof = prism(CHEVRON, 0, 8)
+        plate = prism([(-0.05, -0.1), (0.05, -0.1), (0.05, -0.05), (-0.05, -0.05)], 0.1, 7.9)
+        cutters = so.base_and_pockets(so.strip_profiles(roof + plate, lowest=True), lowest=True)
+        base = cutters[0]
+        self.assertTrue(base["base"])
+        self.assertAlmostEqual(abs(base["far"] - base["near"]), 8.0)
+        [run] = base["runs"]
+        self.assertEqual([p[0] for p in run], [-0.5, 3.0, 6.5])           # the roof's two slopes, unbroken
+        pockets = cutters[1:]
+        self.assertEqual(len(pockets), 1)                                  # the plate's, over its own length only
+        self.assertAlmostEqual(abs(pockets[0]["far"] - pockets[0]["near"]), 7.8)
+        [pocket] = pockets[0]["runs"]
+        self.assertTrue(all(z <= 0.05 * TAN + 1e-6 for _, z in pocket))
+
+    def test_no_pockets_for_a_roof_alone(self):
+        self.assertEqual(len(so.base_and_pockets(so.strip_profiles(prism(CHEVRON, 0, 8), lowest=True), lowest=True)), 1)
+
     def test_a_pyramid_falls_four_ways_and_takes_strips(self):
         apex = (2, 2, 1)
         base = [(0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0)]

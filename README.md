@@ -103,6 +103,8 @@ then Subtract all above.
 - **Each profile is drawn in a section view** named "Cutter plane (Solid operations)", one per plane, shared by the
   cutters in it, on a hidden drafting layer "SOLID OPERATIONS". The views show in the project browser under
   Sections. Deleting one breaks its cutters.
+  Their section markers are hidden on every plan view of its own; a level's default plan cannot hide a marker, so
+  there they show.
 - **The profiles show in 3D as thin outlines** while **Drafts in 3D** is on (View settings), even on their hidden
   layer. Turn Drafts in 3D off to hide them.
 - **Lapin's own booleans rarely cut a wall.** Lapin's cut order lets the wall cut a Studio solid first, so the solid

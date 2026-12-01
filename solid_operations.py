@@ -188,8 +188,24 @@ def plane_view(origin: tuple[float, float], right: tuple[float, float]) -> tuple
             return _views[key]
     made = plain(lapin.view.create(kind="section", name=PLANE_VIEW, start=[origin[0], origin[1]],
                                    end=[origin[0] + rx, origin[1] + ry]))
+    hide_marker(made["id"])
     _views[key] = made["id"], 0.0
     return _views[key]
+
+
+def hide_marker(section: str) -> None:
+    """A cutter plane's section marker left off every plan (each level's own and the plan views): it is no drawing."""
+    try:
+        nodes = _nodes()
+        plans = ["plan:" + n["id"] for n in nodes if n["type"] == "IfcBuildingStorey"]
+        plans += [n["id"] for n in nodes if n["type"] == "LapinView" and (n.get("props") or {}).get("kind") == "plan"]
+        for view in plans:
+            try:
+                lapin.view.show_section(view_id=view, section_id=section, shown=False)
+            except Exception:  # noqa: BLE001 - a view that takes no markers
+                pass
+    except Exception:  # noqa: BLE001 - an older Lapin: the marker stays, the cut is the same
+        pass
 
 
 def cut(targets: list[str], profile: list[tuple[float, float]], origin: tuple[float, float], right: tuple[float, float],

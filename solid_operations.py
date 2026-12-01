@@ -38,7 +38,7 @@ import zipfile
 
 import lapinbim as lapin
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 PSET = "SolidOperations"
 PLANE_VIEW = "Cutter plane (Solid operations)"
 LAYER = "SOLID OPERATIONS"  # the drafting layer cutter profiles are drawn on, kept hidden so they never show in 3D
@@ -529,11 +529,13 @@ def strip_profiles(tris: list[tuple], lowest: bool, step: float = 0.1, across: t
         def within(runs, lo, hi):
             """The runs over the target, from lo to hi. Where the target runs on past the operators' edge (a wall's
             corner beyond a roof's verge), the surface carries on level from that edge, so nothing is left whole."""
-            runs = [r for r in (_straightened(x) for x in clip(runs, lo - 0.02, hi + 0.02)) if len(r) > 1]
-            if runs and runs[0][0][0] > lo - 0.02 + 1e-6:
-                runs[0] = [(lo - 0.02, runs[0][0][1])] + runs[0]
-            if runs and runs[-1][-1][0] < hi + 0.02 - 1e-6:
-                runs[-1] = runs[-1] + [(hi + 0.02, runs[-1][-1][1])]
+            # Only across the target: what lies beside it there (a face that does not reach over it) would make this
+            # stretch differ from its neighbours for nothing, and give the cutters steps that meet each other.
+            runs = [r for r in (_straightened(x) for x in clip(runs, lo, hi)) if len(r) > 1]
+            if runs and runs[0][0][0] > lo + 1e-6:
+                runs[0] = [(lo, runs[0][0][1])] + runs[0]
+            if runs and runs[-1][-1][0] < hi - 1e-6:
+                runs[-1] = runs[-1] + [(hi, runs[-1][-1][1])]
             return [_straightened(r) for r in runs]
 
         groups = []  # [near, far, faces, lo, hi, runs]: neighbouring stretches one profile serves
@@ -642,14 +644,19 @@ def _stops(runs: list[list[tuple[float, float]]]) -> list[float]:
     return sorted(stops)
 
 
-def _envelope(runs: list[list[tuple[float, float]]], pick, stops: list[float]) -> list[list[tuple[float, float]]]:
-    """The runs' upper (pick=max) or lower envelope, only where every run is: as runs of (s, z)."""
+def _envelope(runs: list[list[tuple[float, float]]], pick, stops: list[float], every: bool = True) -> list[list[tuple[float, float]]]:
+    """The runs' upper (pick=max) or lower envelope, as runs of (s, z): only where every run is, or (every=False)
+    wherever any is."""
     out, cur = [], []
     for s_ in stops:
         left = [_at(r, s_, -1) for r in runs]
         right = [_at(r, s_, 1) for r in runs]
-        l = pick(left) if None not in left else None
-        r = pick(right) if None not in right else None
+        if every:
+            l = pick(left) if None not in left else None
+            r = pick(right) if None not in right else None
+        else:
+            l = pick([z for z in left if z is not None]) if any(z is not None for z in left) else None
+            r = pick([z for z in right if z is not None]) if any(z is not None for z in right) else None
         for z in (l, r):
             if z is None:
                 if cur and len(cur) > 1:
@@ -663,27 +670,53 @@ def _envelope(runs: list[list[tuple[float, float]]], pick, stops: list[float]) -
 
 
 def _differs(run: list[tuple[float, float]], base: list[list[tuple[float, float]]], lowest: bool, stops: list[float]) -> list[list[tuple[float, float]]]:
-    """The stretches of a run that cut more than the base: below it for everything above, or where there is no base."""
+    """The stretches of a run that cut more than the base: below it for everything above, or where there is no base.
+
+    Between two neighbouring stops both are straight, so each stretch between stops is judged at its middle: a run
+    that leaves the base at a point where the two meet is caught from there.
+    """
     out, cur = [], []
-    for s_ in stops:
-        for side in (-1, 1):
-            z = _at(run, s_, side)
-            # a base that ends here is not there beyond its end
-            zb = next((v for v in (_at(b, s_, side) for b in base
-                                   if not (side > 0 and abs(s_ - b[-1][0]) < 1e-9) and not (side < 0 and abs(s_ - b[0][0]) < 1e-9))
-                       if v is not None), None)
-            more = z is not None and (zb is None or (z < zb - 1e-4 if lowest else z > zb + 1e-4))
-            if more:
-                _add(cur, s_, z)
-            elif cur:
-                if z is not None:
-                    _add(cur, s_, z)
-                if len(cur) > 1:
-                    out.append(cur)
-                cur = []
+    pts = sorted(set(stops))
+    for s0, s1 in zip(pts, pts[1:]):
+        if s1 - s0 < 1e-9:
+            continue
+        mid = (s0 + s1) / 2
+        z = _at(run, mid, 1)
+        zb = next((v for v in (_at(b, mid, 1) for b in base) if v is not None), None)
+        more = z is not None and (zb is None or (z < zb - 1e-4 if lowest else z > zb + 1e-4))
+        if not more:
+            if len(cur) > 1:
+                out.append(cur)
+            cur = []
+            continue
+        z0, z1 = _at(run, s0, 1), _at(run, s1, -1)
+        if not cur or abs(cur[-1][0] - s0) > 1e-12:
+            if len(cur) > 1:
+                out.append(cur)
+            cur = []
+        _add(cur, s0, z0)
+        _add(cur, s1, z1)
     if len(cur) > 1:
         out.append(cur)
-    return [_straightened(r) for r in out if r[-1][0] - r[0][0] > 1e-6]
+    # Each stretch runs on half a millimetre along the run past where it stops cutting more, so a pocket's ends never
+    # lie on the base's own faces: Lapin applies a wall's cutters in no set order, and faces that meet exactly can
+    # leave the wall unsound for the next cut.
+    grown = []
+    for r in out:
+        if r[-1][0] - r[0][0] <= 1e-6:
+            continue
+        start, end = max(run[0][0], r[0][0] - OVERLAP), min(run[-1][0], r[-1][0] + OVERLAP)
+        head, tail = [], []
+        if start < r[0][0] - 1e-9:  # back along the run, up any step it makes where the stretch starts
+            head = [(start, _at(run, start, 1)), (r[0][0], _at(run, r[0][0], -1))]
+        if end > r[-1][0] + 1e-9:   # and on along it, down any step where the stretch stops
+            tail = [(r[-1][0], _at(run, r[-1][0], 1)), (end, _at(run, end, -1))]
+        pts = []
+        for q in head + r + tail:
+            if q[1] is not None:
+                _add(pts, q[0], q[1])
+        grown.append(_straightened(pts))
+    return grown
 
 
 def base_and_pockets(strips: list[dict], lowest: bool) -> list[dict]:
@@ -711,7 +744,9 @@ def base_and_pockets(strips: list[dict], lowest: bool) -> list[dict]:
             else:
                 out.append(dict(x))
         return out
-    base = _envelope(unique, max if lowest else min, _stops(unique))
+    # The base follows the strips wherever any of them is: a strip runs only across the target where it lies, so
+    # where one has no surface the target is not there in its stretch.
+    base = _envelope(unique, max if lowest else min, _stops(unique), every=False)
     right = strips[0]["right"]
     out = [{"origin": (0.0, 0.0), "right": right, "near": strips[0]["near"], "far": strips[-1]["far"], "runs": base, "base": True}]
     for x in strips:

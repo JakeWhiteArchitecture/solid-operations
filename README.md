@@ -84,6 +84,9 @@ The stretches are then turned into as few cutters as will do, so the cut surface
   wall's brick and insulation are cut by one piece end to end.
 - **Pockets** cut only where a stretch's surface lies lower than the base (the notch over a wall plate, along the
   plate) or where the base does not reach (the far half of a gable wall that runs at a slant under the ridge).
+- **Lapin applies a wall's cutters in no set order**, so no two of them share a face: a pocket runs on half a
+  millimetre along the surface past where it stops cutting more, and each stretch's surface is taken only across the
+  wall itself. Faces that met exactly left a wall unsound for the next cut in some orders.
 
 A gable roof with two wall plates over four walls takes six to eight cutters, and a wall under it about half a
 second. Cutters overlap their neighbours by half a millimetre: one ending exactly on a target's edge left a hairline

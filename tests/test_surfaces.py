@@ -108,7 +108,9 @@ class Strips(unittest.TestCase):
         self.assertEqual(len(pockets), 1)                                  # the plate's, over its own length only
         self.assertAlmostEqual(abs(pockets[0]["far"] - pockets[0]["near"]), 7.8)
         [pocket] = pockets[0]["runs"]
-        self.assertTrue(all(z <= 0.05 * TAN + 1e-6 for _, z in pocket))
+        # down to the plate, and half a millimetre on along the slope at its ends (never meeting the base's faces)
+        self.assertTrue(all(z <= (0.05 + so.OVERLAP) * TAN + 1e-6 for _, z in pocket))
+        self.assertAlmostEqual(min(s for s, _ in pocket), -0.05 - so.OVERLAP)
 
     def test_no_pockets_for_a_roof_alone(self):
         self.assertEqual(len(so.base_and_pockets(so.strip_profiles(prism(CHEVRON, 0, 8), lowest=True), lowest=True)), 1)
@@ -119,8 +121,8 @@ class Strips(unittest.TestCase):
         b = {"origin": (0.0, 0.0), "right": (1.0, 0.0), "near": 1.0, "far": 2.0, "runs": [[(2.0, 2.0 + 2 / 3), (6.0, 4.0)]]}
         cutters = so.base_and_pockets([a, b], lowest=True)
         covered = {(c["near"], c["far"]): [(r[0][0], r[-1][0]) for r in c["runs"]] for c in cutters}
-        self.assertIn((1.0, 2.0), covered)                               # the second strip beyond the base
-        self.assertEqual(covered[(1.0, 2.0)], [(3.0, 6.0)])
+        # Each strip's surface lies only over the wall in its stretch, so one base over both covers the whole of it.
+        self.assertEqual(covered, {(0.0, 2.0): [(0.0, 6.0)]})
 
     def test_a_faces_diagonal_is_no_corner(self):
         # Rounded to the micrometre, as exported: the point where a line crosses a quad's diagonal goes.

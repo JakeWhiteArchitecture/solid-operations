@@ -154,6 +154,10 @@ class Strips(unittest.TestCase):
         self.assertEqual(so.tidy_ends(run, lowest=True), [(-0.253, 2.8229), (-0.15, 2.895)])
         self.assertEqual(so.tidy_ends(run, lowest=False), [(-0.253, 2.8229), (-0.15, 2.895)])
 
+    def test_a_sliver_triangle_is_not_taken_as_a_face(self):
+        self.assertTrue(so._sliver(((0, 0, 3), (4, 0, 3.00001), (2, 0.00002, 3))))    # a corner a hair off its side
+        self.assertFalse(so._sliver(((0, 0, 3), (4, 0, 3), (2, 0.5, 3.4))))
+
     def test_an_upright_step_of_rounding_is_taken_out(self):
         # two faces of one plane, exported rounded a tenth of a millimetre apart, are no step
         run = [(-0.3, 3.0), (0.1499, 2.8501), (0.1499, 2.85), (0.253, 2.747)]

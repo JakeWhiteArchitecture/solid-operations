@@ -95,6 +95,9 @@ The stretches are then turned into as few cutters as will do, so the cut surface
   out. Faces a hair apart are what Lapin's booleans fail on.
 - **Where a stretch ends on a step** (a roof's soffit meeting the face above it, right at a wall's edge), the surface
   as it reaches the end is kept, not the face beyond it: taking that tilted the stretch and left a sliver of the wall.
+- **Sliver triangles are left out.** A triangle of an operator thinner than a tenth of a millimetre (a face
+  triangulated with a corner almost on a side) has a slope that can point anywhere; taken as a face it made a roof that
+  falls one way look as if it fell two, cut in steps with hundreds of cutters.
 - **A target Lapin still could not cut is cut again.** After cutting, each target is checked for a boolean Lapin
   reports as failed; its cutters are made again (new ids, so another order), from the third time one cutter for each
   stretch, up to six times.

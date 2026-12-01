@@ -924,6 +924,22 @@ def overlaps(a: list[tuple[float, float]], b: list[tuple[float, float]], margin:
     return True
 
 
+SLIVER = 1e-4  # a triangle thinner than this (metres, across its longest side) has no surface worth cutting to
+
+
+def _sliver(tri) -> bool:
+    """A triangle of next to no width: an operator's faces triangulated with a corner almost on a side. Its slope, worked
+    out from that hair, can point anywhere, and taken as a face of the operator it makes a surface that falls one way
+    look as if it fell two (cut in steps, with hundreds of cutters)."""
+    a, b, c = tri
+    u = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+    v = (c[0] - a[0], c[1] - a[1], c[2] - a[2])
+    cross = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+    area2 = math.sqrt(cross[0] ** 2 + cross[1] ** 2 + cross[2] ** 2)
+    longest = max(math.dist(a, b), math.dist(b, c), math.dist(c, a))
+    return longest <= 0 or area2 / longest < SLIVER
+
+
 def footprints(targets: list[str]) -> dict[str, list[tuple[float, float]]]:
     """Each target's outline on plan (the convex hull of its surfaces)."""
     return {t: hull([(p[0], p[1]) for tri in triangles_of([t]) for p in tri]) for t in targets}
@@ -947,7 +963,7 @@ def _extrude(how: str, targets: list[str], operators: list[str], step: float) ->
     if not targets or not operators:
         raise SolidOperationsError("Give the elements to cut and at least one element that cuts them.")
     outlines = footprints(targets)
-    every = triangles_of(operators)
+    every = [t for t in triangles_of(operators) if not _sliver(t)]
     shapes = [hull([(p[0], p[1]) for p in t]) for t in every]
     low, high = _bbox(targets + operators)
     storey = lapin.model[targets[0]].storey

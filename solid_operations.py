@@ -38,7 +38,7 @@ import zipfile
 
 import lapinbim as lapin
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 PSET = "SolidOperations"
 PLANE_VIEW = "Cutter plane (Solid operations)"
 LAYER = "SOLID OPERATIONS"  # the drafting layer cutter profiles are drawn on, kept hidden so they never show in 3D
@@ -164,12 +164,18 @@ def area(profile: list[tuple[float, float]]) -> float:
 # 3. Cutters
 # ---------------------------------------------------------------------------
 
+_views: dict[tuple, tuple[str, float]] = {}  # plane views found during one operation, so the model is not read again for each
+
+
 def plane_view(origin: tuple[float, float], right: tuple[float, float]) -> tuple[str, float]:
     """The section view a profile in this plane is drawn on, and how far along `right` its start lies from `origin`.
 
     A view of this name on the same line, facing the same way, is used again; otherwise one is made.
     """
     rx, ry = unit(right)
+    key = (round(origin[0], 6), round(origin[1], 6), round(rx, 9), round(ry, 9))
+    if key in _views:
+        return _views[key]
     for node in _nodes():
         props = node.get("props") or {}
         if node["type"] != "LapinView" or node["name"] != PLANE_VIEW or props.get("kind") != "section":
@@ -178,10 +184,12 @@ def plane_view(origin: tuple[float, float], right: tuple[float, float]) -> tuple
         vx, vy = unit((ex - sx, ey - sy))
         across = (origin[0] - sx) * -vy + (origin[1] - sy) * vx
         if abs(vx * ry - vy * rx) < 1e-7 and vx * rx + vy * ry > 0 and abs(across) < 1e-6:
-            return node["id"], (sx - origin[0]) * rx + (sy - origin[1]) * ry
+            _views[key] = node["id"], (sx - origin[0]) * rx + (sy - origin[1]) * ry
+            return _views[key]
     made = plain(lapin.view.create(kind="section", name=PLANE_VIEW, start=[origin[0], origin[1]],
                                    end=[origin[0] + rx, origin[1] + ry]))
-    return made["id"], 0.0
+    _views[key] = made["id"], 0.0
+    return _views[key]
 
 
 def cut(targets: list[str], profile: list[tuple[float, float]], origin: tuple[float, float], right: tuple[float, float],
@@ -243,6 +251,8 @@ def remove_cutters(owner: str) -> int:
 
 OWNER = "solid-operations"
 OVERLAP = 0.0005
+FLAT = 0.02  # a face falling less than this (about 1°) counts as flat
+MOST_FOR_A_BASE = 24  # strips that differ, beyond which no common base is worked out (it grows with their square)
 
 
 def triangles_of(ids: list[str]) -> list[tuple]:
@@ -276,8 +286,11 @@ def _flat(tri) -> tuple | None:
     """A triangle seen from above, with its plane z = a + b·x + c·y; None when it stands upright."""
     (x1, y1, z1), (x2, y2, z2), (x3, y3, z3) = tri
     det = (x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1)
-    if abs(det) < 1e-10:
-        return None
+    ax, ay, az = x2 - x1, y2 - y1, z2 - z1
+    bx, by, bz = x3 - x1, y3 - y1, z3 - z1
+    full = math.sqrt((ay * bz - az * by) ** 2 + (az * bx - ax * bz) ** 2 + det ** 2)
+    if abs(det) < 1e-10 or abs(det) < 0.02 * full:
+        return None  # upright, or within a degree of it: the exported corners are rounded, so a wall face may lean a hair
     b = ((z2 - z1) * (y3 - y1) - (z3 - z1) * (y2 - y1)) / det
     c = ((x2 - x1) * (z3 - z1) - (x3 - x1) * (z2 - z1)) / det
     return ((x1, y1), (x2, y2), (x3, y3)), (z1 - b * x1 - c * y1, b, c), det
@@ -297,7 +310,13 @@ def surface_along(tris: list[tuple], origin: tuple[float, float], direction: tup
     Where nothing lies over the line, one run ends and the next begins.
     """
     gx, gy = unit(direction)
-    flats = [f for f in (_flat(t) for t in tris) if f]
+    flats = []
+    for f in (_flat(t) for t in tris):  # only what the line crosses, seen from above
+        if not f:
+            continue
+        across = [(x - origin[0]) * -gy + (y - origin[1]) * gx for x, y in f[0]]
+        if min(across) <= 1e-9 and max(across) >= -1e-9:
+            flats.append(f)
     stops = set()
     for corners, _, _ in flats:
         for (ax, ay), (bx, by) in zip(corners, corners[1:] + corners[:1]):
@@ -354,10 +373,16 @@ def surface_along(tris: list[tuple], origin: tuple[float, float], direction: tup
 
 def _straightened(run: list[tuple[float, float]]) -> list[tuple[float, float]]:
     """A run without the points that lie on a straight line between their neighbours."""
+    run = [q for k, q in enumerate(run) if k == 0 or abs(q[0] - run[k - 1][0]) > 1e-9 or abs(q[1] - run[k - 1][1]) > 2e-5]
+    if len(run) < 3:
+        return run
     out = [run[0]]
     for k in range(1, len(run) - 1):
         (ax, ay), (bx, by), (cx, cy) = out[-1], run[k], run[k + 1]
-        if bx - ax < 1e-9 or cx - bx < 1e-9 or abs((by - ay) / (bx - ax) - (cy - by) / (cx - bx)) > 1e-5:
+        # kept unless it lies within a twentieth of a millimetre of the line between its neighbours: the exported
+        # surfaces are rounded, and a face's triangles meet along diagonals that are no corner at all
+        span = math.hypot(cx - ax, cy - ay)
+        if bx - ax < 1e-9 or cx - bx < 1e-9 or abs((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)) > 5e-5 * span:
             out.append(run[k])
     out.append(run[-1])
     return out
@@ -372,8 +397,8 @@ def main_direction(tris: list[tuple]) -> tuple[tuple[float, float], bool]:
             continue
         _, (_, b, c), det = f
         size = math.hypot(b, c)
-        if size < 1e-6:
-            continue
+        if size < FLAT or abs(det) < 2e-4:
+            continue  # flat (a soffit, a plate's top: the exported corners are rounded, so not quite level), or a sliver
         w = abs(det)
         ux, uy = b / size, c / size
         sxx, sxy, syy = sxx + w * ux * ux, sxy + w * ux * uy, syy + w * uy * uy
@@ -382,11 +407,105 @@ def main_direction(tris: list[tuple]) -> tuple[tuple[float, float], bool]:
         return (1.0, 0.0), True
     angle = 0.5 * math.atan2(2 * sxy, sxx - syy)
     g = (math.cos(angle), math.sin(angle))
-    single = all(abs(ux * g[1] - uy * g[0]) < 0.009 for ux, uy in slopes)  # within half a degree
+    single = all(abs(ux * g[1] - uy * g[0]) < 0.0175 for ux, uy in slopes)  # within a degree
     return g, single
 
 
-def strip_profiles(tris: list[tuple], lowest: bool, step: float = 0.1) -> list[dict]:
+def clip(runs: list[list[tuple[float, float]]], s0: float, s1: float) -> list[list[tuple[float, float]]]:
+    """Runs cut to the stretch from s0 to s1."""
+    out = []
+    for run in runs:
+        if run[-1][0] <= s0 or run[0][0] >= s1:
+            continue
+        cur = []
+        for (a0, z0), (a1, z1) in zip(run, run[1:]):
+            if a1 <= s0 or a0 >= s1:
+                continue
+            for a_, z_ in ((a0, z0), (a1, z1)):
+                if a1 - a0 > 1e-12 and (a_ < s0 or a_ > s1):
+                    edge = s0 if a_ < s0 else s1
+                    z_ = z0 + (z1 - z0) * (edge - a0) / (a1 - a0)
+                    a_ = edge
+                _add(cur, a_, z_)
+        if len(cur) > 1 and cur[-1][0] - cur[0][0] > 1e-6:
+            out.append(cur)
+    return out
+
+
+def slab(outline: list[tuple[float, float]], n: tuple[float, float], a: float, b: float) -> list[tuple[float, float]]:
+    """The part of a convex outline between a and b along n."""
+    pts = outline
+    for sign, limit in ((1, a), (-1, b)):
+        out = []
+        for k in range(len(pts)):
+            p_, q_ = pts[k], pts[(k + 1) % len(pts)]
+            dp = sign * (p_[0] * n[0] + p_[1] * n[1] - limit)
+            dq = sign * (q_[0] * n[0] + q_[1] * n[1] - limit)
+            if dp >= 0:
+                out.append(p_)
+            if (dp < 0) != (dq < 0) and abs(dp - dq) > 1e-15:
+                f = dp / (dp - dq)
+                out.append((p_[0] + (q_[0] - p_[0]) * f, p_[1] + (q_[1] - p_[1]) * f))
+        pts = out
+        if len(pts) < 3:
+            return []
+    return pts
+
+
+def section_of(tris: list[tuple], g: tuple[float, float], lowest: bool) -> list[list[tuple[float, float]]] | None:
+    """The lowest (or highest) surface of faces that fall only along g, as runs of (s, z), taken over all of them at
+    once as if each ran on for ever across g. None if any of them also falls across g.
+
+    The faces must be the ones over one stretch across g, each running the whole of it: then every one of them is
+    there all the way across, and a face's diagonal or a mitred corner of the target changes nothing.
+    """
+    n = extrusion_direction(g)
+    segments = []
+    for t in tris:
+        f = _flat(t)
+        if not f:
+            continue
+        corners, (a, b, c), _ = f
+        if abs(b * n[0] + c * n[1]) > 1e-3:
+            return None
+        ss = [x * g[0] + y * g[1] for x, y in corners]
+        tm = sum(x * n[0] + y * n[1] for x, y in corners) / 3
+        slope = b * g[0] + c * g[1]
+        z0 = a + b * tm * n[0] + c * tm * n[1]  # z = z0 + slope * s, at any point along the face
+        if max(ss) - min(ss) > 1e-6:
+            segments.append((min(ss), max(ss), z0, slope))
+    if not segments:
+        return []
+    stops = sorted({v for lo, hi, _, _ in segments for v in (lo, hi)})
+    for i, (lo1, hi1, z1, k1) in enumerate(segments):  # where two faces cross
+        for lo2, hi2, z2, k2 in segments[i + 1:]:
+            if abs(k1 - k2) > 1e-9:
+                x = (z2 - z1) / (k1 - k2)
+                if max(lo1, lo2) < x < min(hi1, hi2):
+                    stops.append(x)
+    stops = sorted(stops)
+    pick = min if lowest else max
+    out, cur = [], []
+    for s0, s1 in zip(stops, stops[1:]):
+        if s1 - s0 < 1e-7:
+            continue
+        mid = (s0 + s1) / 2
+        here = [seg for seg in segments if seg[0] - 1e-9 <= mid <= seg[1] + 1e-9]
+        if not here:
+            if len(cur) > 1:
+                out.append(cur)
+            cur = []
+            continue
+        best = pick(here, key=lambda seg: seg[2] + seg[3] * mid)
+        _add(cur, s0, best[2] + best[3] * s0)
+        _add(cur, s1, best[2] + best[3] * s1)
+    if len(cur) > 1:
+        out.append(cur)
+    return [_straightened(r) for r in out if r[-1][0] - r[0][0] > 1e-6]
+
+
+def strip_profiles(tris: list[tuple], lowest: bool, step: float = 0.1, across: tuple[float, float] | None = None,
+                   along: tuple[float, float] | None = None, outline: list[tuple[float, float]] | None = None) -> list[dict]:
     """The cutter planes for everything above (lowest=True) or below the elements: [{origin, right, near, far, runs}].
 
     Strips run along the faces' main direction and break where a corner of the elements lies across them, so a
@@ -395,16 +514,82 @@ def strip_profiles(tris: list[tuple], lowest: bool, step: float = 0.1) -> list[d
     """
     g, single = main_direction(tris)
     n = extrusion_direction(g)
-    ts = sorted({round(p[0] * n[0] + p[1] * n[1], 7) for t in tris for p in t})
+    ts = []
+    for v in sorted(p[0] * n[0] + p[1] * n[1] for t in tris for p in t):  # corners within half a millimetre are one
+        if not ts or v - ts[-1] > OVERLAP:
+            ts.append(v)
+    if along:  # only as far as asked
+        ts = [along[0]] + [v for v in ts if along[0] + OVERLAP < v < along[1] - OVERLAP] + [along[1]]
     if len(ts) < 2:
         return []
+
+    if outline and single:  # falls one way: each stretch from all the faces over the target there, at once
+        spans = [(t, [q[0] * n[0] + q[1] * n[1] for q in t]) for t in tris]
+
+        def within(runs, lo, hi):
+            """The runs over the target, from lo to hi. Where the target runs on past the operators' edge (a wall's
+            corner beyond a roof's verge), the surface carries on level from that edge, so nothing is left whole."""
+            runs = [r for r in (_straightened(x) for x in clip(runs, lo - 0.02, hi + 0.02)) if len(r) > 1]
+            if runs and runs[0][0][0] > lo - 0.02 + 1e-6:
+                runs[0] = [(lo - 0.02, runs[0][0][1])] + runs[0]
+            if runs and runs[-1][-1][0] < hi + 0.02 - 1e-6:
+                runs[-1] = runs[-1] + [(hi + 0.02, runs[-1][-1][1])]
+            return [_straightened(r) for r in runs]
+
+        groups = []  # [near, far, faces, lo, hi, runs]: neighbouring stretches one profile serves
+        pending = None
+        for a, b in zip(ts, ts[1:]):
+            part = slab(outline, n, a, b)
+            if not part or max(x * n[0] + y * n[1] for x, y in part) - min(x * n[0] + y * n[1] for x, y in part) < 2 * OVERLAP:
+                continue  # the target is not there, or only touches
+            ps = [x * g[0] + y * g[1] for x, y in part]
+            lo, hi = min(ps), max(ps)
+            here = [t for t, tt in spans if min(tt) <= a + OVERLAP and max(tt) >= b - OVERLAP
+                    and overlaps(hull([(q[0], q[1]) for q in t]), part, margin=-1e-4)]
+            runs = section_of(here, g, lowest)
+            if runs is None:
+                break  # it falls across g after all: step through it instead
+            if not here:  # the target runs on past the operators' end: the neighbouring cut carries on over it
+                if groups:
+                    g_ = groups[-1]
+                    g_[1], g_[3], g_[4] = b, min(g_[3], lo), max(g_[4], hi)
+                    g_[5] = within(section_of(g_[2], g, lowest) or [], g_[3], g_[4])
+                else:
+                    pending = (a, lo, hi) if pending is None else (pending[0], min(pending[1], lo), max(pending[2], hi))
+                continue
+            if pending is not None:  # what lay before the operators began
+                a, lo, hi = pending[0], min(pending[1], lo), max(pending[2], hi)
+                pending = None
+            runs = within(runs, lo, hi)
+            if groups and abs(groups[-1][1] - a) < 1e-9:
+                near, _, faces, glo, ghi, gruns = groups[-1]
+                both = faces + [t for t in here if t not in faces]
+                joint = section_of(both, g, lowest)
+                if joint is not None and _same(within(joint, glo, ghi), gruns) and _same(within(joint, lo, hi), runs):
+                    lo, hi = min(lo, glo), max(hi, ghi)
+                    groups[-1] = [near, b, both, lo, hi, within(joint, lo, hi)]
+                    continue
+            groups.append([a, b, here, lo, hi, runs])
+        else:
+            groups = [x for x in groups if x[5]]
+            return [{"origin": (0.0, 0.0), "right": g, "near": near, "far": far, "runs": runs}
+                    for near, far, _, _, _, runs in groups]
+
+    def runs_at(t):
+        runs = surface_along(tris, (t * n[0], t * n[1]), g, lowest)
+        return [_straightened(r) for r in clip(runs, *across)] if across else runs
+
     out: list[dict] = []
     for a, b in zip(ts, ts[1:]):
         pieces = 1 if single else max(1, math.ceil((b - a) / max(step, 0.005)))
+        if pieces == 1 and b - a > 2 * step:  # an edge running at a slant across the strip: follow it in steps too
+            hair = min(OVERLAP, (b - a) / 4)
+            start, end = runs_at(a + hair), runs_at(b - hair)
+            if not _same(start, end):
+                pieces = math.ceil((b - a) / max(step, 0.005))
         for k in range(pieces):
             near, far = a + (b - a) * k / pieces, a + (b - a) * (k + 1) / pieces
-            middle = (near + far) / 2
-            runs = surface_along(tris, (middle * n[0], middle * n[1]), g, lowest)
+            runs = runs_at((near + far) / 2)
             if out and abs(out[-1]["far"] - near) < 1e-9 and _same(out[-1]["runs"], runs):
                 out[-1]["far"] = far
             else:
@@ -413,7 +598,7 @@ def strip_profiles(tris: list[tuple], lowest: bool, step: float = 0.1) -> list[d
 
 
 def _same(a, b) -> bool:
-    return len(a) == len(b) and all(len(x) == len(y) and all(abs(p[0] - q[0]) < 1e-6 and abs(p[1] - q[1]) < 1e-6 for p, q in zip(x, y))
+    return len(a) == len(b) and all(len(x) == len(y) and all(abs(p[0] - q[0]) < 5e-5 and abs(p[1] - q[1]) < 5e-5 for p, q in zip(x, y))
                                     for x, y in zip(a, b))
 
 
@@ -483,7 +668,10 @@ def _differs(run: list[tuple[float, float]], base: list[list[tuple[float, float]
     for s_ in stops:
         for side in (-1, 1):
             z = _at(run, s_, side)
-            zb = next((v for v in (_at(b, s_, side) for b in base) if v is not None), None)
+            # a base that ends here is not there beyond its end
+            zb = next((v for v in (_at(b, s_, side) for b in base
+                                   if not (side > 0 and abs(s_ - b[-1][0]) < 1e-9) and not (side < 0 and abs(s_ - b[0][0]) < 1e-9))
+                       if v is not None), None)
             more = z is not None and (zb is None or (z < zb - 1e-4 if lowest else z > zb + 1e-4))
             if more:
                 _add(cur, s_, z)
@@ -508,16 +696,26 @@ def base_and_pockets(strips: list[dict], lowest: bool) -> list[dict]:
     """
     if not strips:
         return []
-    runs = [r for x in strips for r in x["runs"]]
-    stops = _stops(runs)
     strip_runs = [x["runs"][0] if len(x["runs"]) == 1 else None for x in strips]
     if None in strip_runs:  # a strip with a gap: no common base, each strip cuts alone
         return strips
-    base = _envelope(strip_runs, max if lowest else min, stops)
+    unique = []
+    for r in strip_runs:
+        if not any(_same([r], [u]) for u in unique):
+            unique.append(r)
+    if len(unique) > MOST_FOR_A_BASE:  # too many different strips to merge quickly: each cuts alone, identical neighbours as one
+        out = []
+        for x in strips:
+            if out and abs(out[-1]["far"] - x["near"]) < 1e-9 and _same(out[-1]["runs"], x["runs"]):
+                out[-1]["far"] = x["far"]
+            else:
+                out.append(dict(x))
+        return out
+    base = _envelope(unique, max if lowest else min, _stops(unique))
     right = strips[0]["right"]
     out = [{"origin": (0.0, 0.0), "right": right, "near": strips[0]["near"], "far": strips[-1]["far"], "runs": base, "base": True}]
     for x in strips:
-        extra = _differs(x["runs"][0], base, lowest, stops)
+        extra = _differs(x["runs"][0], base, lowest, _stops([x["runs"][0]] + base))
         if not extra:
             continue
         last = out[-1]
@@ -528,14 +726,54 @@ def base_and_pockets(strips: list[dict], lowest: bool) -> list[dict]:
     return [o for o in out if o["runs"]]
 
 
-def _reach(targets: list[str], tris: list[tuple]) -> tuple[float, float]:
-    """How far the targets run across the strips (along the strips' push)."""
-    g, _ = main_direction(tris)
+def hull(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """The convex hull of points on plan, anticlockwise."""
+    pts = sorted(set((round(x, 6), round(y, 6)) for x, y in points))
+    if len(pts) < 3:
+        return pts
+
+    def turn(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower, upper = [], []
+    for p_ in pts:
+        while len(lower) >= 2 and turn(lower[-2], lower[-1], p_) <= 0:
+            lower.pop()
+        lower.append(p_)
+    for p_ in reversed(pts):
+        while len(upper) >= 2 and turn(upper[-2], upper[-1], p_) <= 0:
+            upper.pop()
+        upper.append(p_)
+    return lower[:-1] + upper[:-1]
+
+
+def overlaps(a: list[tuple[float, float]], b: list[tuple[float, float]], margin: float = 0.0) -> bool:
+    """Do two convex outlines on plan overlap (or come within `margin`)? By separating axes."""
+    for poly in (a, b):
+        n = len(poly)
+        for k in range(n):
+            (x1, y1), (x2, y2) = poly[k], poly[(k + 1) % n]
+            nx, ny = y1 - y2, x2 - x1
+            size = math.hypot(nx, ny)
+            if size < 1e-12:
+                continue
+            nx, ny = nx / size, ny / size
+            pa = [x * nx + y * ny for x, y in a]
+            pb = [x * nx + y * ny for x, y in b]
+            if max(pa) < min(pb) - margin or max(pb) < min(pa) - margin:
+                return False
+    return True
+
+
+def footprints(targets: list[str]) -> dict[str, list[tuple[float, float]]]:
+    """Each target's outline on plan (the convex hull of its surfaces)."""
+    return {t: hull([(p[0], p[1]) for tri in triangles_of([t]) for p in tri]) for t in targets}
+
+
+def _reach(outline: list[tuple[float, float]], g: tuple[float, float]) -> tuple[float, float]:
+    """How far an outline on plan runs across the strips (along the strips' push)."""
     n = extrusion_direction(g)
-    ts = []
-    for i in targets:
-        (x0, y0, _), (x1, y1, _) = plain(lapin.measure(f"element.{i}.bbox"))
-        ts += [x * n[0] + y * n[1] for x in (x0, x1) for y in (y0, y1)]
+    ts = [x * n[0] + y * n[1] for x, y in outline]
     return min(ts), max(ts)
 
 
@@ -549,34 +787,39 @@ def _extrude(how: str, targets: list[str], operators: list[str], step: float) ->
     operators = list(dict.fromkeys(operators))
     if not targets or not operators:
         raise SolidOperationsError("Give the elements to cut and at least one element that cuts them.")
-    tris = triangles_of(operators)
-    if not tris:
-        raise SolidOperationsError("Lapin gave no surfaces for the operators.")
+    outlines = footprints(targets)
+    every = triangles_of(operators)
+    shapes = [hull([(p[0], p[1]) for p in t]) for t in every]
     low, high = _bbox(targets + operators)
+    storey = lapin.model[targets[0]].storey
     owner = "|".join([OWNER, how, ",".join(operators), ",".join(targets)])
-    made = 0
     name = "Subtract all above" if how == "above" else "Subtract all below"
     lowest = how == "above"
-    strips = strip_profiles(tris, lowest=lowest, step=step)
-    groups: dict[tuple, list[str]] = {}
-    spans: dict[str, tuple[float, float]] = {}
-    for t in targets:  # each target is cut only by the strips over it, so a seam never crosses a wall another strip cuts
-        t0, t1 = _reach([t], tris)
-        spans[t] = (t0, t1)
-        over = tuple(k for k, x in enumerate(strips) if min(x["far"], t1) - max(x["near"], t0) > 1e-4)
-        if over:
-            groups.setdefault(over, []).append(t)
-    for over, members in groups.items():
-        t0 = min(spans[t][0] for t in members) - 0.01
-        t1 = max(spans[t][1] for t in members) + 0.01
-        mine = [dict(strips[k], near=max(strips[k]["near"], t0), far=min(strips[k]["far"], t1)) for k in over]
-        for c in base_and_pockets(mine, lowest=lowest):
+    _views.clear()
+    made = 0
+    for target in targets:
+        # Each target on its own, with only what lies over it: an edge running at a slant beyond it (a gable's
+        # overhang) changes nothing, and its cutters run only across it.
+        outline = outlines[target]
+        tris = [t for t, h in zip(every, shapes) if overlaps(h, outline, margin=-1e-4)]  # over it, not just touching
+        if not tris:
+            continue
+        g, _ = main_direction(tris)
+        along = _reach(outline, g)
+        ss = [x * g[0] + y * g[1] for x, y in outline]
+        strips = strip_profiles(tris, lowest=lowest, step=step, across=(min(ss) - 0.05, max(ss) + 0.05),
+                                along=(along[0] - 0.01, along[1] + 0.01), outline=outline)
+        for c in base_and_pockets([x for x in strips if x["runs"]], lowest=lowest):
             for run in c["runs"]:
+                if run[-1][0] - run[0][0] < 2 * OVERLAP:
+                    continue  # nothing to cut
                 profile = upward(run, high + 1.0) if lowest else downward(run, low - 1.0)
                 # Cutters overlap their neighbours by half a millimetre along the strips: one ending exactly on a
                 # target's edge leaves a hairline flaw in it, and Lapin's next cut of that target then fails.
-                cut(members, profile, c["origin"], c["right"], c["near"] - OVERLAP, c["far"] + OVERLAP, owner, name=name)
+                cut([target], profile, c["origin"], c["right"], c["near"] - OVERLAP, c["far"] + OVERLAP, owner, name=name, storey=storey)
                 made += 1
+    if not made:
+        raise SolidOperationsError("None of the operators lies over the elements to cut.")
     return made
 
 

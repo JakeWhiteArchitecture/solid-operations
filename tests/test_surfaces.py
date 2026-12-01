@@ -113,6 +113,32 @@ class Strips(unittest.TestCase):
     def test_no_pockets_for_a_roof_alone(self):
         self.assertEqual(len(so.base_and_pockets(so.strip_profiles(prism(CHEVRON, 0, 8), lowest=True), lowest=True)), 1)
 
+    def test_strips_over_different_parts_of_a_wall_are_all_cut(self):
+        # A wall at a slant under a roof: the first strip is over one end of the slope, the second over the other.
+        a = {"origin": (0.0, 0.0), "right": (1.0, 0.0), "near": 0.0, "far": 1.0, "runs": [[(0.0, 2.0), (3.0, 3.0)]]}
+        b = {"origin": (0.0, 0.0), "right": (1.0, 0.0), "near": 1.0, "far": 2.0, "runs": [[(2.0, 2.0 + 2 / 3), (6.0, 4.0)]]}
+        cutters = so.base_and_pockets([a, b], lowest=True)
+        covered = {(c["near"], c["far"]): [(r[0][0], r[-1][0]) for r in c["runs"]] for c in cutters}
+        self.assertIn((1.0, 2.0), covered)                               # the second strip beyond the base
+        self.assertEqual(covered[(1.0, 2.0)], [(3.0, 6.0)])
+
+    def test_a_faces_diagonal_is_no_corner(self):
+        # Rounded to the micrometre, as exported: the point where a line crosses a quad's diagonal goes.
+        run = [(0.0, 2.0), (0.087312, 2.031779), (0.253, 2.092086)]
+        self.assertEqual(len(so._straightened(run)), 2)
+        self.assertEqual(len(so._straightened([(0.0, 1.0), (0.5, 1.0), (0.5, 1.0), (1.0, 1.0)])), 2)
+
+    def test_a_mitred_wall_corner_is_cut_by_one_cutter(self):
+        # A roof falling along y over a wall along x whose end is mitred at 45°; the roof's underside is one plane
+        # split into triangles along a diagonal. The whole wall takes one cutter.
+        roof = prism([(-0.5, 0.0), (3.0, 3.5 * TAN), (3.0, 3.5 * TAN + 0.2), (-0.5, 0.2)], -0.3, 5.0, axis="x")
+        wall = [(0.0, 0.0), (4.0, 0.0), (4.0, 0.3), (0.3, 0.3)]  # its end mitred from (0, 0) to (0.3, 0.3)
+        tris = [t for t in roof if so.overlaps(so.hull([(q[0], q[1]) for q in t]), wall, margin=-1e-4)]
+        g, single = so.main_direction(tris)
+        self.assertTrue(single)
+        strips = so.strip_profiles(tris, lowest=True, outline=wall, along=(-0.01, 4.01) if so.extrusion_direction(g)[0] > 0 else (-4.01, 0.01))
+        self.assertEqual(len(so.base_and_pockets(strips, lowest=True)), 1)
+
     def test_a_pyramid_falls_four_ways_and_takes_strips(self):
         apex = (2, 2, 1)
         base = [(0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0)]

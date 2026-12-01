@@ -66,22 +66,28 @@ so.remove_cutters("my-script")   # gone, and the wall is whole again
 
 ## How Subtract all above works
 
-It reads the operators' surfaces back from Lapin (an OBJ export of just those elements) and finds their lowest
-surface along strips that run the way the faces fall. A strip breaks wherever a corner of the operators lies across
-it, so a surface that falls one way is followed exactly; where it also falls across the strips (a hip), each strip is
-split into pieces a **Hip step** wide and the cut steps by that much.
+It reads the operators' surfaces back from Lapin (an OBJ export of just those elements) and works each target out
+on its own, from only the faces that lie over it (faces that merely touch it, such as a downpipe against a wall,
+are left out).
 
-The strips are then turned into as few cutters as will do, so the cut surfaces carry no seams:
+- **A surface that falls one way** (a gable or mono-pitch roof, turned on plan or not) is cut exactly. The target is
+  split across the fall wherever a corner of the faces over it lies, and each stretch takes the lowest of all those
+  faces at once. A face's diagonal or the mitre at a wall's corner changes nothing, and neighbouring stretches that
+  one profile serves become one cutter.
+- **A surface that falls two ways** (a hip) is followed in steps, a **Hip step** wide.
+- **Where a target runs on past the operators' edge** (a wall's corner beyond a roof's verge), the cut carries on
+  level from that edge to the target's end, so no corner is left standing at full height.
 
-- **Each target is cut only by the strips over it.** A gable wall under the end of a roof gets one cutter of its own;
-  the eaves walls, which run the whole length, get theirs.
-- **A base cutter runs the whole length**, following the surface wherever every strip over those targets agrees, so a
+The stretches are then turned into as few cutters as will do, so the cut surfaces carry no seams:
+
+- **A base cutter runs the whole length** of the target, following the surface wherever every stretch agrees, so a
   wall's brick and insulation are cut by one piece end to end.
-- **Pockets** cut only where a strip's surface lies lower than the base: the notch over a wall plate, along the plate.
+- **Pockets** cut only where a stretch's surface lies lower than the base (the notch over a wall plate, along the
+  plate) or where the base does not reach (the far half of a gable wall that runs at a slant under the ridge).
 
-For a gable roof with two wall plates over four walls that is eight cutters, and the only lines left on the walls are
-the joints between them and the step where a plate ends. Cutters overlap their neighbours by half a millimetre: one
-ending exactly on a target's edge left a hairline flaw that made Lapin's next cut of that target fail.
+A gable roof with two wall plates over four walls takes six to eight cutters, and a wall under it about half a
+second. Cutters overlap their neighbours by half a millimetre: one ending exactly on a target's edge left a hairline
+flaw that made Lapin's next cut of that target fail.
 
 The targets must reach up into the operators first (Lapin does not stretch them): raise the walls past the roof,
 then Subtract all above.
@@ -97,6 +103,9 @@ then Subtract all above.
   has a hole where the wall is and takes nothing from it. Use Subtract all above or below, or a cutter, on walls.
 - **Quantities.** A wall cut by a cutter changes its side area, but Lapin's `GrossVolume` for it does not change.
 - **Not live.** A cutter does not follow its operator by itself: press **Update** (or call `update()`).
+- **Everything in an operator counts.** Lapin's automatic downpipes are part of its roof and run down the wall face;
+  where one runs into a wall, Subtract all above would take a slot out of the wall from the ground up. Set the
+  roof's Downpipes to none (or to elements) before cutting walls to it.
 
 ## Install
 
@@ -120,11 +129,14 @@ Against a running Lapin (it starts a **new project**, so save your work first):
 python tests/lapin_check.py
 ```
 
-Both pass on a development build of Lapin on Linux (lapin-pro commit `4a46f41`, 1 December 2026): 19 plain tests,
+Both pass on a development build of Lapin on Linux (lapin-pro commit `4a46f41`, 1 December 2026): 22 plain tests,
 and a check that cuts a wall with an upward cutter and a pocket in the same plane and compares the areas lost (3.0
 and 3.5 m², exactly as drawn), removes them by owner, subtracts one Studio solid from another, and refuses a
 script-built operator. Subtract all above was also run from the palette's Cut button on a Concept Roof with two wall
 plates over four cavity walls: all four were cut, with no problems reported by Lapin.
+
+Concept Roof's examples (`tests/examples.py` there) were also cut this way: two Concept Roofs turned on plan, and
+walls meeting at 70° under Lapin's own gable roof, each in under a second and with no problems reported.
 
 **Not yet tried:** the palette on Windows or macOS or in the desktop app (only in a development build in a browser),
 Subtract all below on a real model, and a hip roof as the operator.

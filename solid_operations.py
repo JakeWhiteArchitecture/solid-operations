@@ -38,7 +38,7 @@ import zipfile
 
 import lapinbim as lapin
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 PSET = "SolidOperations"
 PLANE_VIEW = "Cutter plane (Solid operations)"
 LAYER = "SOLID OPERATIONS"  # the drafting layer cutter profiles are drawn on, kept hidden so they never show in 3D
@@ -267,6 +267,7 @@ def remove_cutters(owner: str) -> int:
 
 OWNER = "solid-operations"
 OVERLAP = 0.0005
+EDGE_RUN = 0.02  # how far a cutter's surface runs on past a target's faces
 FLAT = 0.02  # a face falling less than this (about 1°) counts as flat
 MOST_FOR_A_BASE = 24  # strips that differ, beyond which no common base is worked out (it grows with their square)
 
@@ -552,6 +553,11 @@ def strip_profiles(tris: list[tuple], lowest: bool, step: float = 0.1, across: t
                 runs[0] = [(lo, runs[0][0][1])] + runs[0]
             if runs and runs[-1][-1][0] < hi - 1e-6:
                 runs[-1] = runs[-1] + [(hi, runs[-1][-1][1])]
+            # And on, level, a little past the target's faces: a cutter whose side lies exactly on a face leaves a skin
+            # of no thickness standing there, full height (seen as a line through the roof).
+            if runs:
+                runs[0] = [(lo - EDGE_RUN, runs[0][0][1])] + runs[0]
+                runs[-1] = runs[-1] + [(hi + EDGE_RUN, runs[-1][-1][1])]
             return [_straightened(r) for r in runs]
 
         groups = []  # [near, far, faces, lo, hi, runs]: neighbouring stretches one profile serves

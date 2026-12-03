@@ -166,6 +166,7 @@ def area(profile: list[tuple[float, float]]) -> float:
 # 3. Cutters
 # ---------------------------------------------------------------------------
 
+# LAPIN-WORKAROUND L-02: Lapin's wall booleans fail in some cutter orders; set to 0 (and drop the loop) once they do not.
 RETRIES = 6  # times a target Lapin could not cut is cut again
 _made_with: dict[str, str] = {}  # each cutter made by this program, and its profile
 _views: dict[tuple, tuple[str, float]] = {}  # plane views found during one operation, so the model is not read again for each
@@ -775,6 +776,7 @@ def _differs(run: list[tuple[float, float]], base: list[list[tuple[float, float]
 
 
 SNAP = 1e-4  # cutters' points along s, to a tenth of a millimetre
+# LAPIN-WORKAROUND L-07: Lapin's exported meshes are rounded to about 0.1 mm; not needed once they come at full precision.
 ROUNDING_STEP = 2.5e-4  # an upright step smaller than this in a run is rounding, and is taken out
 SINK = 1e-4  # how far a pocket's run-on lies under the base's surface
 POCKET_MIN = 5e-4  # a pocket cutting less than this deeper than the base is left out
@@ -927,6 +929,7 @@ def overlaps(a: list[tuple[float, float]], b: list[tuple[float, float]], margin:
 SLIVER = 1e-4  # a triangle thinner than this (metres, across its longest side) has no surface worth cutting to
 
 
+# LAPIN-WORKAROUND L-06: Lapin's exported meshes carry hair-thin triangles; not needed once it triangulates without them.
 def _sliver(tri) -> bool:
     """A triangle of next to no width: an operator's faces triangulated with a corner almost on a side. Its slope, worked
     out from that hair, can point anywhere, and taken as a face of the operator it makes a surface that falls one way

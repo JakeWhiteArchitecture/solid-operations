@@ -61,6 +61,8 @@ so.remove_cutters("my-script")   # gone, and the wall is whole again
   clockwise seen from above, from `near` to `far` metres.
 - **Owners.** Each cutter carries the owner you give it (a `SolidOperations` / `Owner` parameter), so a script can find
   its own cutters and replace them when it rebuilds.
+- **Any closed shape** (a Lapin with `studio.cutWithBody`): `so.cut_with_body(walls, body, owner="my-script")`, the
+  body as `lapinbim.create_body` takes it ({faces}, {positions, indices} or {parts}).
 - **Undo.** Each call is a step of its own; wrap a group in `with lapinbim.step("…"):` to make it one. A run in Lapin's
   Script panel is already one step.
 
@@ -69,6 +71,18 @@ so.remove_cutters("my-script")   # gone, and the wall is whole again
 It reads the operators' surfaces back from Lapin (an OBJ export of just those elements) and works each target out
 on its own, from only the faces that lie over it (faces that merely touch it, such as a downpipe against a wall,
 are left out).
+
+**One body per target, where it can** (Solid Operations 0.5). With manifold3d installed and a Lapin that has
+`studio.cutWithBody` (a local Lapin patch for now: register L-20), each target is cut by one closed body: every face
+over it (or within a centimetre of it) pushed straight up past the targets, the lot united, and trimmed to the
+target's outline grown by a centimetre. That is the space above the operators' lowest surface whichever way it
+falls, so a roof that crosses a wall at an angle needs no strips, and each wall is cut once. Concept Roof's skewed
+plan took about 3 minutes with strips and takes about a second this way. Before it goes to Lapin the body is welded
+to Lapin's own 0.1 mm grid, and a triangle the weld would flatten has its neighbour split instead, so Lapin takes it
+as closed. A target whose body still would not close, or that Lapin then fails to cut, is cut with strips as below,
+and so is everything when manifold3d or the Lapin command is missing (set `SO_STRIPS=1` to force strips).
+
+**Strips**, otherwise:
 
 - **A surface that falls one way** (a gable or mono-pitch roof, turned on plan or not) is cut exactly. The target is
   split across the fall wherever a corner of the faces over it lies, and each stretch takes the lowest of all those
@@ -135,6 +149,8 @@ pip install --user git+https://github.com/JakeWhiteArchitecture/solid-operations
 ```
 
 The repository is private, so git needs your GitHub sign-in; a local copy works too (`pip install --user ./solid-operations`).
+It brings manifold3d and numpy with it (compiled wheels for macOS, Windows and Linux), for the one-body cuts above;
+without them it cuts with strips.
 
 ## Tests
 

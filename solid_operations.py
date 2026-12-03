@@ -10,7 +10,8 @@ Two kinds of operation:
    wall is and takes nothing from it. Cut walls with a cutter.
 
 2. **Everything above or below** picked elements (Archicad's upward and downward extrusion): `above()` and
-   `below()` read the operators' surfaces back from Lapin and cut the targets with cutters shaped from them.
+   `below()` read the operators' surfaces back from Lapin and cut the targets with cutters shaped from them: one
+   closed body per target where manifold3d and Lapin's studio.cutWithBody are there, else strips in vertical planes.
 
 3. **Cutters**: an invisible solid, shaped as a profile in a vertical plane pushed out across it, that cuts the
    elements it is given. The shape comes from your script, so it can be anything you can draw in a section: the
@@ -40,7 +41,7 @@ import zipfile
 
 import lapinbim as lapin
 
-VERSION = "0.4.1"
+VERSION = "0.5.0"
 PSET = "SolidOperations"
 PLANE_VIEW = "Cutter plane (Solid operations)"
 LAYER = "SOLID OPERATIONS"  # the drafting layer cutter profiles are drawn on, kept hidden so they never show in 3D
@@ -250,7 +251,7 @@ def cutters(owner: str | None = None) -> list[dict]:
     out = []
     for node in _nodes():
         props = node.get("props") or {}
-        if props.get("void") is not True or props.get("operation") != "extrude":
+        if props.get("void") is not True or props.get("operation") not in ("extrude", "body"):
             continue
         mine = _owner_of(plain(lapin.model[node["id"]].attrs))
         if mine is not None and (owner is None or mine == owner):
@@ -976,6 +977,166 @@ def _bbox(ids: list[str]) -> tuple[float, float]:
     return min(b[0][2] for b in boxes), max(b[1][2] for b in boxes)
 
 
+# One closed body per target instead of strips (Lapin's studio.cutWithBody, Lapin register L-20): the space above the
+# operators' lowest surface (below their highest, for below()) over the target, made with manifold3d. Each target is
+# then cut once, by one cutter, whatever way the surface falls. Without manifold3d, or with a Lapin that has no such
+# command, the strips below are cut as before.
+try:
+    import manifold3d as _m3d
+    import numpy as _np
+except ImportError:  # pragma: no cover - the strips still work
+    _m3d = None
+_lapin_cuts_with_bodies: bool | None = None  # found out on the first try
+WELD = 3e-4  # what a body is simplified to (metres): over Lapin's 0.1 mm weld
+BODY_MARGIN = 0.01  # how far a body cutter reaches past a target's outline on plan (metres)
+
+
+def _prism(tri, level: float):
+    """A triangle pushed straight up (or down) to a level: six points, eight triangles, outward. None if it stands upright."""
+    (ax, ay, az), (bx, by, bz), (cx, cy, cz) = tri
+    if abs((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)) < 1e-10:
+        return None
+    if (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) < 0:  # anticlockwise seen from above
+        (bx, by, bz), (cx, cy, cz) = (cx, cy, cz), (bx, by, bz)
+    face = [(ax, ay, az), (bx, by, bz), (cx, cy, cz)]
+    flat = [(x, y, level) for x, y, _ in face]
+    lower, upper = (face, flat) if level > max(az, bz, cz) else (flat, face)
+    verts = _np.array(lower + upper, dtype=_np.float64)
+    tris = [(0, 2, 1), (3, 4, 5)]
+    for i in range(3):
+        j = (i + 1) % 3
+        tris += [(i, j, 3 + j), (i, 3 + j, 3 + i)]
+    solid = _m3d.Manifold(_m3d.Mesh64(vert_properties=verts, tri_verts=_np.array(tris, dtype=_np.uint64)))
+    return None if solid.is_empty() else solid
+
+
+def extrusion_body(tris: list[tuple], outline: list[tuple[float, float]], level: float, other: float, margin: float = 0.01):
+    """The space between the triangles and `level` (above them when `level` is over them all, below when under), over
+    `outline` on plan (grown by `margin`), as one manifold3d solid: every triangle pushed to `level` and the lot united,
+    so it is the space above the lowest surface (or below the highest), whichever way its faces fall. `other` is the far
+    side of the targets from `level`, so the outline's prism reaches past them. None when nothing is left."""
+    prisms = [p for p in (_prism(t, level) for t in tris) if p is not None]
+    if not prisms:
+        return None
+    union = _m3d.Manifold.batch_boolean(prisms, _m3d.OpType.Add)
+    lo, hi = min(level, other) - 1.0, max(level, other) + 1.0
+    plan = _m3d.CrossSection([[list(p) for p in _ordered_ccw(outline)]]).offset(margin, _m3d.JoinType.Miter)
+    reach = plan.extrude(hi - lo).translate((0, 0, lo))
+    # Simplified to a few tenths of a millimetre: Lapin welds a body's points to a 0.1 mm grid before it checks the body
+    # is closed, and an edge shorter than that (where many prisms met) would fold to nothing there.
+    body = (union ^ reach).simplify(WELD)
+    return None if body.is_empty() or body.volume() < 1e-9 else body
+
+
+def _ordered_ccw(outline: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    n = len(outline)
+    signed = sum(outline[k][0] * outline[(k + 1) % n][1] - outline[(k + 1) % n][0] * outline[k][1] for k in range(n))
+    return list(outline) if signed >= 0 else list(outline)[::-1]
+
+
+def body_mesh(body) -> dict | None:
+    """A manifold3d solid as the mesh Lapin takes ({positions: [x, y, z, ...], indices: [a, b, c, ...]}), already as Lapin
+    will read it, so it is closed there too; None when it would not be.
+
+    LAPIN-WORKAROUND L-20: Lapin welds a body's points to a 0.1 mm grid and drops a triangle whose corners then lie in
+    a line, which leaves a hole. Here the points are welded the same way first, and each such triangle's neighbour across
+    its long side is split at its middle corner instead, so the surface stays closed.
+    """
+    mesh = body.to_mesh64()
+    keys, verts, ix = {}, [], []
+    for x, y, z in mesh.vert_properties[:, :3].tolist():
+        k = (round(x * 1e4), round(y * 1e4), round(z * 1e4))  # Lapin's weld (both round half to even)
+        if k not in keys:
+            keys[k] = len(verts)
+            verts.append((k[0] / 1e4, k[1] / 1e4, k[2] / 1e4))
+        ix.append(keys[k])
+    tris = [(ix[a], ix[b], ix[c]) for a, b, c in mesh.tri_verts.tolist()]
+    tris = [t for t in tris if len(set(t)) == 3]
+
+    def flat(t) -> bool:
+        a, b, c = (verts[i] for i in t)
+        u = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+        w = (c[0] - a[0], c[1] - a[1], c[2] - a[2])
+        x, y, z = u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]
+        return math.sqrt(x * x + y * y + z * z) < 1e-14  # as Lapin tells a triangle of no area
+
+    for _ in range(len(tris)):
+        bad = next((t for t in tris if flat(t)), None)
+        if bad is None:
+            break
+        tris.remove(bad)
+        # Its long side (a, b), and the corner m lying on it: the triangle across that side is split at m.
+        k = max(range(3), key=lambda i: math.dist(verts[bad[i]], verts[bad[(i + 1) % 3]]))
+        a, b, mid = bad[k], bad[(k + 1) % 3], bad[(k + 2) % 3]
+        across = next((t for t in tris if any((t[i], t[(i + 1) % 3]) == (b, a) for i in range(3))), None)
+        if across is None:
+            return None
+        tris.remove(across)
+        i = next(i for i in range(3) if (across[i], across[(i + 1) % 3]) == (b, a))
+        x = across[(i + 2) % 3]
+        tris += [t for t in ((b, mid, x), (mid, a, x)) if len(set(t)) == 3 and not flat(t)]
+    edges: dict = {}
+    for a, b, c in tris:
+        for e in ((a, b), (b, c), (c, a)):
+            edges[e] = edges.get(e, 0) + 1
+    if not tris or any(n != 1 or edges.get((b, a)) != 1 for (a, b), n in edges.items()):
+        return None
+    return {"positions": [c for v in verts for c in v], "indices": [i for t in tris for i in t]}
+
+
+def cut_with_body(targets: list[str], body: dict, owner: str, name: str = "Cutter", storey: str | None = None) -> str:
+    """Cut `targets` with a closed body ({positions, indices}, {faces} or {parts}, as create_body takes). Returns its id.
+
+    Needs a Lapin with studio.cutWithBody (Lapin register L-20).
+    """
+    targets = list(dict.fromkeys(targets))
+    if not targets:
+        raise SolidOperationsError("Give the elements to cut.")
+    made = plain(lapin.studio.cut_with_body(body=body, cut=targets, name=name, storey_id=storey or lapin.model[targets[0]].storey))
+    lapin.element.set_param(id=made["id"], name="Owner", pset=PSET, kind="text", value=owner)
+    return made["id"]
+
+
+def _body_cut(target: str, tris: list[tuple], outline, level: float, other: float, owner: str, name: str, storey: str) -> list[str] | None:
+    """One cutter for the target, a body; None when bodies cannot be cut here (no manifold3d, or an older Lapin)."""
+    global _lapin_cuts_with_bodies
+    if _m3d is None or _lapin_cuts_with_bodies is False or os.environ.get("SO_STRIPS"):
+        return None
+    body = extrusion_body(tris, outline, level, other, margin=BODY_MARGIN)
+    if body is None:
+        return []
+    mesh = body_mesh(body)
+    for tol in (5e-4, 1e-3, 2e-3):  # where it folds in Lapin's weld still, simplified again a little coarser
+        if mesh is not None:
+            break
+        raw = body.to_mesh64()
+        body = _m3d.Manifold(_m3d.Mesh64(vert_properties=_np.array(raw.vert_properties[:, :3], dtype=_np.float64, order="C"), tri_verts=_np.array(raw.tri_verts, dtype=_np.uint64, order="C"))).simplify(tol)
+        mesh = body_mesh(body) if not body.is_empty() else None
+    if mesh is None:
+        if os.environ.get("SO_DEBUG"):
+            print("SO body not closed once welded, strips for", target, file=sys.stderr)
+            if os.path.isdir(os.environ["SO_DEBUG"]):
+                raw = body.to_mesh64()
+                with open(os.path.join(os.environ["SO_DEBUG"], f"open-{target}.json"), "w") as f:
+                    json.dump({"positions": raw.vert_properties[:, :3].ravel().tolist(), "indices": raw.tri_verts.ravel().tolist()}, f)
+        return None  # it would not be closed in Lapin: strips for this target
+    try:
+        made = cut_with_body([target], mesh, owner, name=name, storey=storey)
+    except Exception as e:  # noqa: BLE001
+        if os.environ.get("SO_DEBUG"):
+            print("SO body cut failed for", target, repr(e)[:300], file=sys.stderr)
+        if "cutWithBody" in str(e) or "cut_with_body" in str(e):
+            _lapin_cuts_with_bodies = False  # an older Lapin: strips from now on
+            return None
+        if "must be closed" in str(e):
+            if os.environ.get("SO_DEBUG"):
+                print("SO body refused for", target, e, file=sys.stderr)
+            return None  # Lapin did not take this body as closed: strips for this target
+        raise
+    _lapin_cuts_with_bodies = True
+    return [made]
+
+
 def _extrude(how: str, targets: list[str], operators: list[str], step: float) -> int:
     targets = [t for t in dict.fromkeys(targets) if t not in operators]
     operators = list(dict.fromkeys(operators))
@@ -991,6 +1152,8 @@ def _extrude(how: str, targets: list[str], operators: list[str], step: float) ->
     lowest = how == "above"
     _views.clear()
     made = 0
+    strips_for: set[str] = set()  # targets a body did not cut: strips for them
+
     def cut_target(target: str, alone: bool) -> list[str]:
         """Cut one target; the ids of what was made. alone: each strip its own cutter (no shared base)."""
         made_here = []
@@ -998,6 +1161,15 @@ def _extrude(how: str, targets: list[str], operators: list[str], step: float) ->
         tris = [t for t, h in zip(every, shapes) if overlaps(h, outline, margin=-1e-4)]  # over it, not just touching
         if not tris:
             return made_here
+        if target not in strips_for:
+            level, other = (high + 1.0, low) if lowest else (low - 1.0, high)
+            # The faces within a centimetre of it too: a body ending exactly on one of its faces (a valley over a mitred
+            # corner) would leave a skin of no thickness standing there.
+            near = [t for t, h in zip(every, shapes) if overlaps(h, outline, margin=BODY_MARGIN)]
+            body = _body_cut(target, near, outline, level, other, owner, name, storey)
+            if body is not None:
+                return body
+            strips_for.add(target)
         plans = by_direction(tris, outline, lowest) or [tris]  # each way the faces fall exact, where that is the whole truth
         cutters_ = []
         for group in plans:
@@ -1033,7 +1205,9 @@ def _extrude(how: str, targets: list[str], operators: list[str], step: float) ->
         for target in failing:
             gone = mine[target] + [_made_with[c] for c in mine[target] if c in _made_with]
             lapin.element.delete(ids=gone)
-            mine[target] = cut_target(target, alone=attempt >= 2)
+            first = target not in strips_for
+            strips_for.add(target)  # a body Lapin could not cut with: strips from now on
+            mine[target] = cut_target(target, alone=attempt >= 2 and not first)
     made = sum(len(v) for v in mine.values())
     if not made:
         raise SolidOperationsError("None of the operators lies over the elements to cut.")

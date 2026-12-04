@@ -77,10 +77,11 @@ are left out).
 over it (or within a centimetre of it) pushed straight up past the targets, the lot united, and trimmed to the
 target's outline grown by a centimetre. That is the space above the operators' lowest surface whichever way it
 falls, so a roof that crosses a wall at an angle needs no strips, and each wall is cut once. Concept Roof's skewed
-plan took about 3 minutes with strips and takes about a second this way. Before it goes to Lapin the body is welded
-to Lapin's own 0.1 mm grid, and a triangle the weld would flatten has its neighbour split instead, so Lapin takes it
-as closed. A target whose body still would not close, or that Lapin then fails to cut, is cut with strips as below,
-and so is everything when manifold3d or the Lapin command is missing (set `SO_STRIPS=1` to force strips).
+plan took about 3 minutes with strips and takes about a second this way. The body goes to Lapin as manifold3d made
+it, points and the indices that join them, and Lapin keeps it exactly as long as its indices close it (it does not
+weld the points to its 0.1 mm grid, which pinched the thin triangles of a curved wall's body open). A target Lapin
+refuses or then fails to cut is cut with strips as below, and so is everything when manifold3d or the Lapin command
+is missing (set `SO_STRIPS=1` to force strips).
 
 **Strips**, otherwise:
 

@@ -987,7 +987,7 @@ try:
 except ImportError:  # pragma: no cover - the strips still work
     _m3d = None
 _lapin_cuts_with_bodies: bool | None = None  # found out on the first try
-WELD = 3e-4  # what a body is simplified to (metres): over Lapin's 0.1 mm weld
+TIDY = 3e-4  # what a body is simplified to (metres)
 BODY_MARGIN = 0.01  # how far a body cutter reaches past a target's outline on plan (metres)
 
 
@@ -1022,9 +1022,9 @@ def extrusion_body(tris: list[tuple], outline: list[tuple[float, float]], level:
     lo, hi = min(level, other) - 1.0, max(level, other) + 1.0
     plan = _m3d.CrossSection([[list(p) for p in _ordered_ccw(outline)]]).offset(margin, _m3d.JoinType.Miter)
     reach = plan.extrude(hi - lo).translate((0, 0, lo))
-    # Simplified to a few tenths of a millimetre: Lapin welds a body's points to a 0.1 mm grid before it checks the body
-    # is closed, and an edge shorter than that (where many prisms met) would fold to nothing there.
-    body = (union ^ reach).simplify(WELD)
+    # Simplified to a few tenths of a millimetre: where many prisms met, edges a hair long are left, which make Lapin's
+    # boolean work harder and gain nothing at a drawing's scale.
+    body = (union ^ reach).simplify(TIDY)
     return None if body.is_empty() or body.volume() < 1e-9 else body
 
 
@@ -1034,54 +1034,11 @@ def _ordered_ccw(outline: list[tuple[float, float]]) -> list[tuple[float, float]
     return list(outline) if signed >= 0 else list(outline)[::-1]
 
 
-def body_mesh(body) -> dict | None:
-    """A manifold3d solid as the mesh Lapin takes ({positions: [x, y, z, ...], indices: [a, b, c, ...]}), already as Lapin
-    will read it, so it is closed there too; None when it would not be.
-
-    LAPIN-WORKAROUND L-20: Lapin welds a body's points to a 0.1 mm grid and drops a triangle whose corners then lie in
-    a line, which leaves a hole. Here the points are welded the same way first, and each such triangle's neighbour across
-    its long side is split at its middle corner instead, so the surface stays closed.
-    """
+def body_mesh(body) -> dict:
+    """A manifold3d solid as the mesh Lapin takes: {positions: [x, y, z, ...], indices: [a, b, c, ...]}, exactly. Closed by
+    its indices as it is, Lapin keeps it so (studio.cutWithBody), not welded to the 0.1 mm grid a script's body is."""
     mesh = body.to_mesh64()
-    keys, verts, ix = {}, [], []
-    for x, y, z in mesh.vert_properties[:, :3].tolist():
-        k = (round(x * 1e4), round(y * 1e4), round(z * 1e4))  # Lapin's weld (both round half to even)
-        if k not in keys:
-            keys[k] = len(verts)
-            verts.append((k[0] / 1e4, k[1] / 1e4, k[2] / 1e4))
-        ix.append(keys[k])
-    tris = [(ix[a], ix[b], ix[c]) for a, b, c in mesh.tri_verts.tolist()]
-    tris = [t for t in tris if len(set(t)) == 3]
-
-    def flat(t) -> bool:
-        a, b, c = (verts[i] for i in t)
-        u = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
-        w = (c[0] - a[0], c[1] - a[1], c[2] - a[2])
-        x, y, z = u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]
-        return math.sqrt(x * x + y * y + z * z) < 1e-14  # as Lapin tells a triangle of no area
-
-    for _ in range(len(tris)):
-        bad = next((t for t in tris if flat(t)), None)
-        if bad is None:
-            break
-        tris.remove(bad)
-        # Its long side (a, b), and the corner m lying on it: the triangle across that side is split at m.
-        k = max(range(3), key=lambda i: math.dist(verts[bad[i]], verts[bad[(i + 1) % 3]]))
-        a, b, mid = bad[k], bad[(k + 1) % 3], bad[(k + 2) % 3]
-        across = next((t for t in tris if any((t[i], t[(i + 1) % 3]) == (b, a) for i in range(3))), None)
-        if across is None:
-            return None
-        tris.remove(across)
-        i = next(i for i in range(3) if (across[i], across[(i + 1) % 3]) == (b, a))
-        x = across[(i + 2) % 3]
-        tris += [t for t in ((b, mid, x), (mid, a, x)) if len(set(t)) == 3 and not flat(t)]
-    edges: dict = {}
-    for a, b, c in tris:
-        for e in ((a, b), (b, c), (c, a)):
-            edges[e] = edges.get(e, 0) + 1
-    if not tris or any(n != 1 or edges.get((b, a)) != 1 for (a, b), n in edges.items()):
-        return None
-    return {"positions": [c for v in verts for c in v], "indices": [i for t in tris for i in t]}
+    return {"positions": mesh.vert_properties[:, :3].ravel().tolist(), "indices": mesh.tri_verts.ravel().tolist()}
 
 
 def cut_with_body(targets: list[str], body: dict, owner: str, name: str = "Cutter", storey: str | None = None) -> str:
@@ -1106,20 +1063,6 @@ def _body_cut(target: str, tris: list[tuple], outline, level: float, other: floa
     if body is None:
         return []
     mesh = body_mesh(body)
-    for tol in (5e-4, 1e-3, 2e-3):  # where it folds in Lapin's weld still, simplified again a little coarser
-        if mesh is not None:
-            break
-        raw = body.to_mesh64()
-        body = _m3d.Manifold(_m3d.Mesh64(vert_properties=_np.array(raw.vert_properties[:, :3], dtype=_np.float64, order="C"), tri_verts=_np.array(raw.tri_verts, dtype=_np.uint64, order="C"))).simplify(tol)
-        mesh = body_mesh(body) if not body.is_empty() else None
-    if mesh is None:
-        if os.environ.get("SO_DEBUG"):
-            print("SO body not closed once welded, strips for", target, file=sys.stderr)
-            if os.path.isdir(os.environ["SO_DEBUG"]):
-                raw = body.to_mesh64()
-                with open(os.path.join(os.environ["SO_DEBUG"], f"open-{target}.json"), "w") as f:
-                    json.dump({"positions": raw.vert_properties[:, :3].ravel().tolist(), "indices": raw.tri_verts.ravel().tolist()}, f)
-        return None  # it would not be closed in Lapin: strips for this target
     try:
         made = cut_with_body([target], mesh, owner, name=name, storey=storey)
     except Exception as e:  # noqa: BLE001

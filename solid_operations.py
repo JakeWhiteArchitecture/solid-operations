@@ -963,6 +963,55 @@ def overlaps(a: list[tuple[float, float]], b: list[tuple[float, float]], margin:
     return True
 
 
+def overlap_test(outline: list[tuple[float, float]], margin: float = 0.0):
+    """overlaps(shape, outline, margin) for many small shapes against one outline: the outline's own axes and its
+    extent along them worked out once (a curved wall's outline has a hundred sides, a roof face's three)."""
+    axes = []
+    m = len(outline)
+    for k in range(m):
+        (x1, y1), (x2, y2) = outline[k], outline[(k + 1) % m]
+        nx, ny = y1 - y2, x2 - x1
+        size = math.hypot(nx, ny)
+        if size < 1e-12:
+            continue
+        nx, ny = nx / size, ny / size
+        pb = [x * nx + y * ny for x, y in outline]
+        axes.append((nx, ny, min(pb), max(pb)))
+    box = _box2(outline)
+
+    def test(shape: list[tuple[float, float]]) -> bool:
+        if not _boxes_meet(_box2(shape), box, margin):
+            return False
+        for nx, ny, lo, hi in axes:
+            pa = [x * nx + y * ny for x, y in shape]
+            if max(pa) < lo - margin or hi < min(pa) - margin:
+                return False
+        n = len(shape)
+        for k in range(n):
+            (x1, y1), (x2, y2) = shape[k], shape[(k + 1) % n]
+            nx, ny = y1 - y2, x2 - x1
+            size = math.hypot(nx, ny)
+            if size < 1e-12:
+                continue
+            nx, ny = nx / size, ny / size
+            pa = [x * nx + y * ny for x, y in shape]
+            pb = [x * nx + y * ny for x, y in outline]
+            if max(pa) < min(pb) - margin or max(pb) < min(pa) - margin:
+                return False
+        return True
+    return test
+
+
+def _box2(poly: list[tuple[float, float]]) -> tuple[float, float, float, float]:
+    xs, ys = [p[0] for p in poly], [p[1] for p in poly]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _boxes_meet(a, b, margin: float) -> bool:
+    """Could two outlines with these boxes overlap (within `margin`)? False only when they surely do not."""
+    return not (a[2] < b[0] - margin or b[2] < a[0] - margin or a[3] < b[1] - margin or b[3] < a[1] - margin)
+
+
 SLIVER = 1e-4  # a triangle thinner than this (metres, across its longest side) has no surface worth cutting to
 
 
@@ -1164,14 +1213,16 @@ def _extrude(how: str, targets: list[str], operators: list[str], step: float) ->
         """Cut one target; the ids of what was made. alone: each strip its own cutter (no shared base)."""
         made_here = []
         outline = outlines[target]
-        tris = [t for t, h in zip(every, shapes) if overlaps(h, outline, margin=-1e-4)]  # over it, not just touching
+        over = overlap_test(outline, -1e-4)
+        tris = [t for t, h in zip(every, shapes) if over(h)]  # over it, not just touching
         if not tris:
             return made_here
         if target not in strips_for:
             level, other = (high + 1.0, low) if lowest else (low - 1.0, high)
             # The faces within a centimetre of it too: a body ending exactly on one of its faces (a valley over a mitred
             # corner) would leave a skin of no thickness standing there.
-            near = [t for t, h in zip(every, shapes) if overlaps(h, outline, margin=BODY_MARGIN)]
+            close = overlap_test(outline, BODY_MARGIN)
+            near = [t for t, h in zip(every, shapes) if close(h)]
             body = _body_cut(target, near, outline, level, other, owner, name, storey)
             if body is not None:
                 return body

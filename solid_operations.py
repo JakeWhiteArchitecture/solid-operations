@@ -1152,6 +1152,8 @@ def _body_cut(target: str, tris: list[tuple], outline, level: float, other: floa
     body = extrusion_body(tris, outline, level, other, margin=BODY_MARGIN)
     if body is None:
         return []
+    # LAPIN-WORKAROUND L-22: Lapin cuts some bodies wrongly and reports no failure; once it does not, send each body once,
+    # exactly, with no look afterwards (drop the loop over grid, _left_standing and its strips fallback here).
     # Lapin turns the body into faces before it cuts, and some bodies it cuts wrongly without saying so: with its points
     # exact, where faces a hair apart lie side by side; rounded, where a thin triangle collapses and leaves a gap. So the
     # target is looked at after each cut, the body sent exactly first, rounded next, and strips after that.
@@ -1177,6 +1179,7 @@ def _body_cut(target: str, tris: list[tuple], outline, level: float, other: floa
     return None  # strips for this target
 
 
+# LAPIN-WORKAROUND L-22: only needed while Lapin can cut a body wrongly without saying so.
 def _left_standing(target: str, tris: list[tuple], lowest: bool, tol: float = 0.002) -> int:
     """How many of the target's corners still stand out through the faces (above their highest, below their lowest for
     lowest=False) by more than `tol`: what a cut Lapin got wrong leaves. Measured against the far side, not the surface

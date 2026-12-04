@@ -239,6 +239,42 @@ def cut(targets: list[str], profile: list[tuple[float, float]], origin: tuple[fl
     return made["id"]
 
 
+def cut_many(specs: list[dict], owner: str, name: str = "Cutter", storey: str | None = None) -> list[str]:
+    """Several cuts as cut() makes them, sent in three batches (the profiles, the cutters, their owners): Lapin works out
+    each target again once for all of them, not once for each, so n cutters cost one rebuild of a target, not n.
+
+    Each spec: {targets, profile, origin, right, near, far}. Returns the cutters' ids, in order."""
+    plans = []
+    for sp in specs:
+        targets = list(dict.fromkeys(sp["targets"]))
+        if not targets:
+            raise SolidOperationsError("Give the elements to cut.")
+        if sp["far"] - sp["near"] < 1e-4:
+            raise SolidOperationsError("A cutter must run some way out of its plane: far must be beyond near.")
+        if len(sp["profile"]) < 3 or area(sp["profile"]) < 1e-8:
+            raise SolidOperationsError("A cutter's profile must enclose an area.")
+        view, start = plane_view(sp["origin"], sp["right"])  # the planes' views first: each is made once
+        plans.append((targets, view, [[round(x - start, 6), round(z, 6)] for x, z in sp["profile"]], sp["near"], sp["far"]))
+    if not plans:
+        return []
+    lapin.drafting.set_layer(name=LAYER, visible=False)
+    where = storey or lapin.model[plans[0][0][0]].storey
+    with lapin.batch(name) as b:
+        for _, view, points, _, _ in plans:
+            lapin.drafting.draw(view_id=view, layer=LAYER, shape={"type": "polyline", "pts": points, "closed": True})
+    drafts = [plain(r)["ids"][0] for r in b.results]
+    with lapin.batch(name) as b:
+        for (targets, _, _, near, far), draft in zip(plans, drafts):
+            lapin.studio.extrude(profile_id=draft, depth=far - near, offset=near, cut=targets, name=name, storey_id=where)
+    ids = [plain(r)["id"] for r in b.results]
+    with lapin.batch(name):
+        for made in ids:
+            lapin.element.set_param(id=made, name="Owner", pset=PSET, kind="text", value=owner)
+    for made, draft in zip(ids, drafts):
+        _made_with[made] = draft
+    return ids
+
+
 def _owner_of(attrs: dict) -> str | None:
     for p in attrs.get("params") or []:
         if p.get("pset") == PSET and p.get("name") == "Owner":
@@ -1150,6 +1186,7 @@ def _extrude(how: str, targets: list[str], operators: list[str], step: float) ->
                                     along=(along[0] - 0.01, along[1] + 0.01), outline=outline)
             strips = [x for x in strips if x["runs"]]
             cutters_ += strips if alone else base_and_pockets(strips, lowest=lowest)
+        specs = []
         for c in cutters_:
             for run in c["runs"]:
                 run = past_faces(tidy_ends(_unique(run), lowest), outline, c)
@@ -1158,8 +1195,10 @@ def _extrude(how: str, targets: list[str], operators: list[str], step: float) ->
                 profile = upward(run, high + 1.0) if lowest else downward(run, low - 1.0)
                 # Cutters overlap their neighbours by half a millimetre along the strips: one ending exactly on a
                 # target's edge leaves a hairline flaw in it, and Lapin's next cut of that target then fails.
-                made_here.append(cut([target], profile, c["origin"], c["right"], c["near"] - OVERLAP, c["far"] + OVERLAP,
-                                     owner, name=name, storey=storey))
+                specs.append({"targets": [target], "profile": profile, "origin": c["origin"], "right": c["right"],
+                              "near": c["near"] - OVERLAP, "far": c["far"] + OVERLAP})
+        # all the target's strips at once: Lapin works the target out again once, not once for each strip
+        made_here += cut_many(specs, owner, name=name, storey=storey)
         return made_here
 
     mine = {target: cut_target(target, alone=False) for target in targets}

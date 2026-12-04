@@ -1015,6 +1015,9 @@ def extrusion_body(tris: list[tuple], outline: list[tuple[float, float]], level:
     `outline` on plan (grown by `margin`), as one manifold3d solid: every triangle pushed to `level` and the lot united,
     so it is the space above the lowest surface (or below the highest), whichever way its faces fall. `other` is the far
     side of the targets from `level`, so the outline's prism reaches past them. None when nothing is left."""
+    # Each point on Lapin's 0.1 mm grid first: points an export rounded alike but computed apart differ in their last
+    # bits, and faces that should meet exactly then leave a body of thousands of slivers where the prisms overlap.
+    tris = [tuple(tuple(round(c, 4) for c in p) for p in t) for t in tris]
     prisms = [p for p in (_prism(t, level) for t in tris) if p is not None]
     if not prisms:
         return None
@@ -1034,11 +1037,13 @@ def _ordered_ccw(outline: list[tuple[float, float]]) -> list[tuple[float, float]
     return list(outline) if signed >= 0 else list(outline)[::-1]
 
 
-def body_mesh(body) -> dict:
+def body_mesh(body, grid: bool = False) -> dict:
     """A manifold3d solid as the mesh Lapin takes: {positions: [x, y, z, ...], indices: [a, b, c, ...]}, exactly. Closed by
-    its indices as it is, Lapin keeps it so (studio.cutWithBody), not welded to the 0.1 mm grid a script's body is."""
+    its indices as it is, Lapin keeps it so (studio.cutWithBody), not welded to the 0.1 mm grid a script's body is.
+    grid: each point rounded to 0.1 mm, its indices kept, so it is still closed."""
     mesh = body.to_mesh64()
-    return {"positions": mesh.vert_properties[:, :3].ravel().tolist(), "indices": mesh.tri_verts.ravel().tolist()}
+    points = mesh.vert_properties[:, :3]
+    return {"positions": (_np.round(points, 4) if grid else points).ravel().tolist(), "indices": mesh.tri_verts.ravel().tolist()}
 
 
 def cut_with_body(targets: list[str], body: dict, owner: str, name: str = "Cutter", storey: str | None = None) -> str:
@@ -1062,22 +1067,44 @@ def _body_cut(target: str, tris: list[tuple], outline, level: float, other: floa
     body = extrusion_body(tris, outline, level, other, margin=BODY_MARGIN)
     if body is None:
         return []
-    mesh = body_mesh(body)
-    try:
-        made = cut_with_body([target], mesh, owner, name=name, storey=storey)
-    except Exception as e:  # noqa: BLE001
-        if os.environ.get("SO_DEBUG"):
-            print("SO body cut failed for", target, repr(e)[:300], file=sys.stderr)
-        if "cutWithBody" in str(e) or "cut_with_body" in str(e):
-            _lapin_cuts_with_bodies = False  # an older Lapin: strips from now on
-            return None
-        if "must be closed" in str(e):
+    # Lapin turns the body into faces before it cuts, and some bodies it cuts wrongly without saying so: with its points
+    # exact, where faces a hair apart lie side by side; rounded, where a thin triangle collapses and leaves a gap. So the
+    # target is looked at after each cut, the body sent exactly first, rounded next, and strips after that.
+    for grid in (False, True):
+        try:
+            made = cut_with_body([target], body_mesh(body, grid), owner, name=name, storey=storey)
+        except Exception as e:  # noqa: BLE001
             if os.environ.get("SO_DEBUG"):
-                print("SO body refused for", target, e, file=sys.stderr)
-            return None  # Lapin did not take this body as closed: strips for this target
-        raise
-    _lapin_cuts_with_bodies = True
-    return [made]
+                print("SO body cut failed for", target, repr(e)[:300], file=sys.stderr)
+            if "cutWithBody" in str(e) or "cut_with_body" in str(e):
+                _lapin_cuts_with_bodies = False  # an older Lapin: strips from now on
+                return None
+            if "must be closed" in str(e):
+                continue  # Lapin did not take this body as closed
+            raise
+        _lapin_cuts_with_bodies = True
+        standing = _left_standing(target, tris, lowest=level > other)
+        if not standing:
+            return [made]
+        if os.environ.get("SO_DEBUG"):
+            print("SO body left", standing, "corners standing on", target, "grid" if grid else "exact", file=sys.stderr)
+        lapin.element.delete(ids=[made])
+    return None  # strips for this target
+
+
+def _left_standing(target: str, tris: list[tuple], lowest: bool, tol: float = 0.002) -> int:
+    """How many of the target's corners still stand out through the faces (above their highest, below their lowest for
+    lowest=False) by more than `tol`: what a cut Lapin got wrong leaves. Measured against the far side, not the surface
+    cut to: a corner on the edge of a face that only touches the target (a soffit at a wall's face) is not left over."""
+    flats = [f for f in (_flat(t) for t in tris) if f]
+    boxes = [(min(x for x, _ in f[0]), max(x for x, _ in f[0]), min(y for _, y in f[0]), max(y for _, y in f[0])) for f in flats]
+    standing = 0
+    for x, y, z in {p for t in triangles_of([target]) for p in t}:
+        zs = [a + b * x + c * y for f, (x0, x1, y0, y1) in zip(flats, boxes) if x0 - 1e-6 <= x <= x1 + 1e-6 and y0 - 1e-6 <= y <= y1 + 1e-6
+              for a, b, c in (f[1],) if _inside(f[0], f[2], x, y)]
+        if zs and (z > max(zs) + tol if lowest else z < min(zs) - tol):
+            standing += 1
+    return standing
 
 
 def _extrude(how: str, targets: list[str], operators: list[str], step: float) -> int:
@@ -1140,7 +1167,8 @@ def _extrude(how: str, targets: list[str], operators: list[str], step: float) ->
     # fail on faces that meet within a hair. Where one failed, the target's cutters are made again (other ids, another
     # order), from the third time one cutter for each strip, the plainest set.
     for attempt in range(RETRIES + 1):
-        failing = [t for t in targets if mine.get(t) and t in _failing(targets)]
+        failed = _failing(targets)  # one look at the model, not one per target
+        failing = [t for t in targets if mine.get(t) and t in failed]
         if os.environ.get("SO_DEBUG"):
             print("SO retry", attempt, failing, file=sys.stderr)
         if not failing or attempt == RETRIES:

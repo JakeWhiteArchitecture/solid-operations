@@ -68,5 +68,27 @@ class AboveAndBelow(unittest.TestCase):
         self.assertTrue(all(edges.get((b, a)) == 1 and n == 1 for (a, b), n in edges.items()))
 
 
+class LeftStanding(unittest.TestCase):
+    """A cut Lapin got wrong without saying so is found by looking at the target afterwards."""
+
+    def standing(self, wall_top, lowest=True):
+        wall = slab(0, 4, -0.15, 0.15, lambda x, y: 0.0, wall_top)
+        roof = slab(-1, 5, -1, 1, plane, 0.2)
+        old, so.triangles_of = so.triangles_of, lambda ids: wall
+        try:
+            return so._left_standing("wall", roof, lowest=lowest)
+        finally:
+            so.triangles_of = old
+
+    def test_a_wall_cut_to_the_roof_is_not_standing(self):
+        self.assertEqual(self.standing(0.9), 0)  # under the roof everywhere (its underside is 0.925 at the lowest corner)
+
+    def test_a_wall_left_at_full_height_is(self):
+        self.assertEqual(self.standing(6.0), 4)  # its four top corners stand out through the roof
+
+    def test_below_looks_the_other_way(self):
+        self.assertEqual(self.standing(0.9, lowest=False), 8)
+
+
 if __name__ == "__main__":
     unittest.main()

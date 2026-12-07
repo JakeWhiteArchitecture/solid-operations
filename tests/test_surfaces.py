@@ -124,6 +124,21 @@ class Strips(unittest.TestCase):
         # Each strip's surface lies only over the wall in its stretch, so one base over both covers the whole of it.
         self.assertEqual(covered, {(0.0, 2.0): [(0.0, 6.0)]})
 
+    def test_a_wall_either_side_of_beams_that_cross_it_is_left_whole(self):
+        # Two beams 200 mm wide cross a wall 8 m long, their undersides at 2.6 m: the wall is cut under each beam only.
+        # Carried on level from each beam's edge, it lost its whole top but between the beams.
+        beams = [t for x in (2.5, 5.5) for t in prism([(x - 0.1, 2.6), (x + 0.1, 2.6), (x + 0.1, 3.0), (x - 0.1, 3.0)], -1.5, 1.5, axis="y")]
+        wall = [(0.0, -0.15), (8.0, -0.15), (8.0, 0.15), (0.0, 0.15)]
+        tris = [t for t in beams if so.overlaps(so.hull([(q[0], q[1]) for q in t]), wall, margin=-1e-4)]
+        g, _ = so.main_direction(tris)
+        along = so._reach(wall, g)
+        ss = [x * g[0] + y * g[1] for x, y in wall]
+        strips = so.strip_profiles(tris, lowest=True, step=0.1, across=(min(ss) - 0.05, max(ss) + 0.05),
+                                   along=(along[0] - 0.01, along[1] + 0.01), outline=wall)
+        area = sum((c["far"] - c["near"]) * sum(r[-1][0] - r[0][0] for r in c["runs"]) for c in strips)
+        self.assertLess(area, 0.2)  # the two slots, 0.2 x 0.3 m each, and their run-on past the wall's faces
+        self.assertGreater(area, 0.1)
+
     def test_a_faces_diagonal_is_no_corner(self):
         # Rounded to the micrometre, as exported: the point where a line crosses a quad's diagonal goes.
         run = [(0.0, 2.0), (0.087312, 2.031779), (0.253, 2.092086)]

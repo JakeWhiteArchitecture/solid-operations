@@ -311,6 +311,9 @@ def remove_cutters(owner: str) -> int:
 OWNER = "solid-operations"
 OVERLAP = 0.0005
 EDGE_RUN = 0.02  # how far a cutter's surface runs on past a target's faces
+# How far past the operators' edge a target's cut carries on level: far enough for a wall's corner beyond a roof's verge,
+# not across the wall either side of a beam that crosses it, which is left whole.
+RUN_ON = 0.5
 FLAT = 0.02  # a face falling less than this (about 1°) counts as flat
 MOST_FOR_A_BASE = 24  # strips that differ, beyond which no common base is worked out (it grows with their square)
 
@@ -590,14 +593,15 @@ def strip_profiles(tris: list[tuple], lowest: bool, step: float = 0.1, across: t
         spans = [(t, [q[0] * n[0] + q[1] * n[1] for q in t]) for t in tris]
 
         def within(runs, lo, hi):
-            """The runs over the target, from lo to hi. Where the target runs on past the operators' edge (a wall's
-            corner beyond a roof's verge), the surface carries on level from that edge, so nothing is left whole."""
+            """The runs over the target, from lo to hi. Where the target runs on a little past the operators' edge (a
+            wall's corner beyond a roof's verge), the surface carries on level from that edge, so nothing is left whole;
+            further than RUN_ON (the wall either side of a beam that crosses it), the target there is left whole."""
             # Only across the target: what lies beside it there (a face that does not reach over it) would make this
             # stretch differ from its neighbours for nothing, and give the cutters steps that meet each other.
             runs = [r for r in (_straightened(x) for x in clip(runs, lo, hi)) if len(r) > 1]
-            if runs and runs[0][0][0] > lo + 1e-6:
+            if runs and lo + 1e-6 < runs[0][0][0] <= lo + RUN_ON:
                 runs[0] = [(lo, runs[0][0][1])] + runs[0]
-            if runs and runs[-1][-1][0] < hi - 1e-6:
+            if runs and hi - RUN_ON <= runs[-1][-1][0] < hi - 1e-6:
                 runs[-1] = runs[-1] + [(hi, runs[-1][-1][1])]
             # No upright step at the target's edge: the strips' shared surface would take it as a spike of no width.
             # Points along s snapped to a tenth of a millimetre: strips worked out from faces rounded a little apart
@@ -618,7 +622,9 @@ def strip_profiles(tris: list[tuple], lowest: bool, step: float = 0.1, across: t
             runs = section_of(here, g, lowest)
             if runs is None:
                 break  # it falls across g after all: step through it instead
-            if not here:  # the target runs on past the operators' end: the neighbouring cut carries on over it
+            if not here and b - a > RUN_ON:  # nothing over a long stretch (between two beams, past one's end): left whole
+                continue
+            if not here:  # the target runs on a little past the operators' end: the neighbouring cut carries on over it
                 if groups:
                     g_ = groups[-1]
                     g_[1], g_[3], g_[4] = b, min(g_[3], lo), max(g_[4], hi)
@@ -1186,10 +1192,18 @@ def _left_standing(target: str, tris: list[tuple], lowest: bool, tol: float = 0.
     cut to: a corner on the edge of a face that only touches the target (a soffit at a wall's face) is not left over."""
     flats = [f for f in (_flat(t) for t in tris) if f]
     boxes = [(min(x for x, _ in f[0]), max(x for x, _ in f[0]), min(y for _, y in f[0]), max(y for _, y in f[0])) for f in flats]
+
+    def over(x, y):
+        return [f for f, (x0, x1, y0, y1) in zip(flats, boxes) if x0 - 1e-6 <= x <= x1 + 1e-6 and y0 - 1e-6 <= y <= y1 + 1e-6
+                and _inside(f[0], f[2], x, y)]
+
     standing = 0
     for x, y, z in {p for t in triangles_of([target]) for p in t}:
-        zs = [a + b * x + c * y for f, (x0, x1, y0, y1) in zip(flats, boxes) if x0 - 1e-6 <= x <= x1 + 1e-6 and y0 - 1e-6 <= y <= y1 + 1e-6
-              for a, b, c in (f[1],) if _inside(f[0], f[2], x, y)]
+        # A corner on the faces' outline seen from above is not under them: a slot's edge under a beam that crosses a
+        # wall, the wall beside it rightly whole. It counts only where the faces lie all round it, `tol` away.
+        if not all(over(x + dx, y + dy) for dx, dy in ((tol, 0), (-tol, 0), (0, tol), (0, -tol))):
+            continue
+        zs = [a + b * x + c * y for f in over(x, y) for a, b, c in (f[1],)]
         if zs and (z > max(zs) + tol if lowest else z < min(zs) - tol):
             standing += 1
     return standing

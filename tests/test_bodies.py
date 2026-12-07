@@ -86,6 +86,22 @@ class LeftStanding(unittest.TestCase):
     def test_a_wall_left_at_full_height_is(self):
         self.assertEqual(self.standing(6.0), 4)  # its four top corners stand out through the roof
 
+    def test_a_slots_edge_under_a_beam_is_not_standing(self):
+        # A wall cut to the underside of a beam that crosses it, either side whole: the corners at the slot's edges lie
+        # on the beam's outline seen from above, not under it.
+        beam = slab(2.4, 2.6, -1.5, 1.5, lambda x, y: 2.6, 0.4)
+        cut = slab(0, 2.4, -0.15, 0.15, lambda x, y: 0.0, 3.6) + slab(2.4, 2.6, -0.15, 0.15, lambda x, y: 0.0, 2.6) \
+            + slab(2.6, 8, -0.15, 0.15, lambda x, y: 0.0, 3.6)
+        uncut = slab(2.45, 2.55, -0.15, 0.15, lambda x, y: 0.0, 3.6)  # what a cut Lapin got wrong left under it
+        old = so.triangles_of
+        try:
+            so.triangles_of = lambda ids: cut
+            self.assertEqual(so._left_standing("wall", beam, lowest=True), 0)
+            so.triangles_of = lambda ids: uncut
+            self.assertEqual(so._left_standing("wall", beam, lowest=True), 4)
+        finally:
+            so.triangles_of = old
+
     def test_below_looks_the_other_way(self):
         self.assertEqual(self.standing(0.9, lowest=False), 8)
 

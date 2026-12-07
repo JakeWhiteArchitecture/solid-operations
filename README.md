@@ -152,7 +152,7 @@ Inside Lapin, the Script panel uses your own Python (3.11 or newer). Install the
 pip install --user git+https://github.com/JakeWhiteArchitecture/solid-operations@main
 ```
 
-The repository is private, so git needs your GitHub sign-in; a local copy works too (`pip install --user ./solid-operations`).
+A local copy works too (`pip install --user ./solid-operations`).
 It brings manifold3d and numpy with it (compiled wheels for macOS, Windows and Linux), for the one-body cuts above;
 without them it cuts with strips.
 

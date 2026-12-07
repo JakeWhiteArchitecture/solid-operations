@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 # manifold3d makes one cutter a target instead of strips (with a Lapin that has studio.cutWithBody); without it, strips.
-dependencies = ["manifold3d>=3.0", "numpy"]
+dependencies = ["manifold3d>=3.5", "numpy"]
 # lapinbim is not listed on purpose: inside Lapin, the Script panel's Python already has the copy that matches the
 # app, and a second copy from PyPI could be another version. Outside Lapin:  pip install lapinbim
 

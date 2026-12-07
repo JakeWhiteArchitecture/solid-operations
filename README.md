@@ -179,3 +179,7 @@ walls meeting at 70° under Lapin's own gable roof, each in under a second and w
 
 **Not yet tried:** the palette on Windows or macOS or in the desktop app (only in a development build in a browser),
 Subtract all below on a real model, and a hip roof as the operator.
+
+## Licence
+
+MIT, © 2026 Jake White Architecture: see [LICENSE](LICENSE).

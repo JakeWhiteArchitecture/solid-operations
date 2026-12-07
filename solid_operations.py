@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Solid Operations for Lapin: cutting elements with other elements, as Archicad's Solid Element Operations do.
+"""Solid Operations for Lapin: cutting elements with other elements.
 
 Two kinds of operation:
 
@@ -9,14 +9,14 @@ Two kinds of operation:
    rarely do anything: Lapin's cut order lets the wall cut a Studio solid first, so the solid has a hole where the
    wall is and takes nothing from it. Cut walls with a cutter.
 
-2. **Everything above or below** picked elements (Archicad's upward and downward extrusion): `above()` and
+2. **Everything above or below** picked elements: `above()` and
    `below()` read the operators' surfaces back from Lapin and cut the targets with cutters shaped from them: one
    closed body per target where manifold3d and Lapin's studio.cutWithBody are there, else strips in vertical planes.
 
 3. **Cutters**: an invisible solid, shaped as a profile in a vertical plane pushed out across it, that cuts the
    elements it is given. The shape comes from your script, so it can be anything you can draw in a section: the
-   space above a roof's underside (Archicad's *subtraction with upward extrusion*), the space under a slab
-   (*downward extrusion*), a pocket for a wall plate. Rebuild one by removing it and cutting again.
+   space above a roof's underside, the space under a slab, a pocket for a wall plate. Rebuild one by removing it and
+   cutting again.
 
     import solid_operations as so
 
@@ -41,7 +41,7 @@ import zipfile
 
 import lapinbim as lapin
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 PSET = "SolidOperations"
 PLANE_VIEW = "Cutter plane (Solid operations)"
 LAYER = "SOLID OPERATIONS"  # the drafting layer cutter profiles are drawn on, kept hidden so they never show in 3D
@@ -106,7 +106,7 @@ def remove_operations(ids: list[str]) -> int:
 # ---------------------------------------------------------------------------
 
 def upward(underside: list[tuple[float, float]], top: float) -> list[tuple[float, float]]:
-    """A profile of everything above a line, up to `top`: Archicad's upward extrusion, in the plane.
+    """A profile of everything above a line, up to `top`, in the plane.
 
     `underside` is a list of (s, z) points from one end to the other, in order along s (steps, where two points
     share an s, are allowed). The profile closes it upward to the level `top`.
@@ -118,7 +118,7 @@ def upward(underside: list[tuple[float, float]], top: float) -> list[tuple[float
 
 
 def downward(topside: list[tuple[float, float]], bottom: float) -> list[tuple[float, float]]:
-    """A profile of everything below a line, down to `bottom`: Archicad's downward extrusion, in the plane."""
+    """A profile of everything below a line, down to `bottom`, in the plane."""
     line = _ordered(topside)
     if bottom >= min(z for _, z in line):
         raise SolidOperationsError("The bottom of a downward profile must be below its whole topside.")

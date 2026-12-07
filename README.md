@@ -23,7 +23,8 @@ those for you, from a profile your script works out.
 
 ## The palette
 
-`solid_operations_palette.py` puts all of this in a small floating panel of Lapin's own, opened from **My tools**:
+`solid_operations.py` is one file, both the palette and the library. Run in Lapin, it puts all of this in a small
+floating panel of Lapin's own, opened from **My tools**:
 pick what to cut and what to cut it with (each with **Use selection**), choose the operation, press **Cut**. It stays
 open while you select in the model.
 
@@ -36,8 +37,9 @@ open while you select in the model.
 - **Hip step** is how finely a surface that falls two ways (a hip roof) is followed; a surface that falls one way is
   followed exactly.
 
-To install it: in Lapin, **Preferences → Developer extras**, open the Script panel, add the file to **Mine** and press
-**Run** once. Its button then stays in My tools, under Scripts.
+To install it: from Lapin's extension catalogue (**File → Extensions…**), or by hand: **Preferences → Developer
+extras**, open the Script panel, add `solid_operations.py` to **Mine** and press **Run** once. Its button then stays in
+My tools, under Scripts. That is all the palette needs; manifold3d makes its cuts neater (see Install).
 
 ![Subtract all above: walls cut to a roof and its wall plates, the roof hidden](docs/subtract-all-above.png)
 
@@ -146,15 +148,23 @@ then Subtract all above.
 
 ## Install
 
-Inside Lapin, the Script panel uses your own Python (3.11 or newer). Install the library into it:
+**The palette alone** needs nothing more than the file (above). It then cuts Subtract all above and below with strips
+in vertical planes. Install **manifold3d** into the Python Lapin uses (3.11 or newer) and it cuts each target with one
+closed body instead (with a Lapin that has studio.cutWithBody):
+
+```bash
+pip install --user manifold3d numpy
+```
+
+**The library, for scripts** (and for Concept Roof, which imports it): install it into the same Python, which brings
+manifold3d and numpy with it:
 
 ```bash
 pip install --user git+https://github.com/JakeWhiteArchitecture/solid-operations@main
 ```
 
-A local copy works too (`pip install --user ./solid-operations`).
-It brings manifold3d and numpy with it (compiled wheels for macOS, Windows and Linux), for the one-body cuts above;
-without them it cuts with strips.
+A local copy works too (`pip install --user ./solid-operations`). manifold3d and numpy come as compiled wheels for
+macOS, Windows and Linux.
 
 ## Tests
 
